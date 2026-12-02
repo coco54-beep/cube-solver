@@ -4,13 +4,14 @@ import json
 import math
 import random
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 import zlib
 
 from cube.polyhedral import Move, PolyhedralPuzzle, rotate, dot, unit
 from solver.polyhedral import (apply_word, identify, inverse_word,
                               piece_orbits, simplify)
-from solver.polyhedral_reduction import Transports, orbit_word
+from solver.polyhedral_reduction import Transports, costed_cycle_word, orbit_word
 from solver.lattice_data import geometry_key
 from solver.nxn_orbits import three_cycles
 
@@ -483,7 +484,146 @@ def _optimized_destination(work,g,orbit,labeled,trials=256):
     return best_destination if best_destination is not None else base
 
 
-def solve_icosahedron(cube,cancel=None,progress=None):
+@lru_cache(maxsize=1)
+def _icosamate_chain():
+    geometry = PolyhedralPuzzle('icosahedron', 2).geometry
+    data = json.loads(zlib.decompress((Path(__file__).parent / 'data/icosamate_chain.bin').read_bytes()))
+    if data['geometry'] != geometry_key(geometry):
+        raise ValueError('Icosamate chain does not match this model')
+    chains = []
+    for encoded in data['chains']:
+        rows = []
+        for pivot, records in encoded:
+            if len(records) == 1:
+                continue
+            row = {}
+            for slot, raw in records.items():
+                undo = inverse_word(tuple(Move(*m) for m in raw), 5)
+                action = bytes(apply_word(geometry, undo))
+                row[int(slot)] = bytes.maketrans(bytes(range(len(action))), action), undo
+            rows.append((pivot, row))
+        chains.append(rows)
+    return chains
+
+
+def _solve_icosamate(cube, cancel):
+    from solver.polyhedral import inverse
+    from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
+    from solver.solution_loops import _replay_solved
+
+    state = identify(cube)
+    identity = tuple(range(len(state)))
+    if state == identity:
+        return ()
+    axes = tuple(range(len(cube.geometry.spec.axes)))
+    frames = [(axes, identity)]
+    certified = {mapping for mapping, _ in _turn_rotations('icosahedron', 2)}
+    frames.extend((mapping, tuple(slots.tolist())) for mapping, _, slots in
+                  _slot_rotations('icosahedron', 2) if mapping in certified)
+    chains = _icosamate_chain()
+    solved = bytes(identity)
+    best = None
+    for mapping, slots in frames:
+        if cancel and cancel():
+            raise InterruptedError()
+        back = inverse(mapping)
+        oriented = [0] * len(slots)
+        for home, position in enumerate(state):
+            oriented[slots[home]] = slots[position]
+        for backwards, permutation in ((False, oriented), (True, inverse(oriented))):
+            for rows in chains:
+                current = bytes(permutation)
+                word = []
+                for pivot, row in rows:
+                    entry = row.get(current[pivot])
+                    if entry is None:
+                        raise ValueError('Unreachable Icosamate piece placement')
+                    action, undo = entry
+                    current = current.translate(action)
+                    word.extend(undo)
+                if current != solved:
+                    raise ValueError('Unreachable Icosamate orientation')
+                candidate = simplify(word, 5)
+                if best is None or len(candidate) < len(best):
+                    if backwards:
+                        candidate = inverse_word(candidate, 5)
+                    best = tuple(Move(back[m.axis], m.layer, m.amount) for m in candidate)
+    if not _replay_solved(cube, best, cancel):
+        raise ValueError('Icosamate solution replay failed')
+    return best
+
+
+def solve_icosahedron(cube, cancel=None, progress=None, *, refine=None):
+    """Select by the complete replay, including orientation and outer pieces."""
+    if cube.n == 2:
+        if cancel and cancel():
+            raise InterruptedError()
+        word = _solve_icosamate(cube, cancel)
+        if refine is not None:
+            word = refine(word)
+        if progress:
+            progress(1, 1)
+        return word
+    best = _solve_icosahedron(cube, cancel, progress)
+    if refine is not None:
+        best = refine(best)
+    if len(best) < {4: 900, 5: 1500}.get(cube.n, 64):
+        return best
+
+    from solver.solution_loops import _replay_solved
+
+    def consider(candidate):
+        nonlocal best
+        if refine is not None:
+            candidate = refine(candidate)
+        if len(candidate) < len(best) and _replay_solved(cube, candidate, cancel):
+            best = candidate
+
+    if progress:
+        progress(-1, 0)
+    retry_cancel = cancel
+    if cube.n >= 4:
+        deadline = monotonic() + (2.5 if cube.n == 4 else 3.5)
+
+        def retry_cancel():
+            if cancel and cancel():
+                raise InterruptedError()
+            if monotonic() >= deadline:
+                raise TimeoutError('Optional Icosamate route budget reached')
+            return False
+
+    try:
+        consider(_solve_icosahedron(cube, retry_cancel, replan_positions=True))
+    except (TimeoutError, ValueError):
+        pass
+    if cube.n == 3:
+        from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
+
+        rotations = _slot_rotations(cube.puzzle_kind, cube.n)
+        if rotations:
+            certified = {axes for axes, _ in _turn_rotations(cube.puzzle_kind, cube.n)}
+            goal = tuple(sticker.face for sticker in cube.geometry.stickers)
+            for axes, _, slots in (rotations[0], rotations[2 * len(rotations) // 3]):
+                if cancel and cancel():
+                    raise InterruptedError()
+                if axes not in certified:
+                    continue
+                colours = {goal[i]: goal[j] for i, j in enumerate(slots)}
+                entered = cube.entered()
+                for i, j in enumerate(slots):
+                    entered.colors[j] = colours[cube.colors[i]]
+                try:
+                    word = _solve_icosahedron(entered, cancel)
+                except ValueError:
+                    continue
+                axes_back = {new: old for old, new in enumerate(axes)}
+                consider(tuple(Move(axes_back[m.axis], m.layer, m.amount) for m in word))
+    if progress:
+        progress(1, 1)
+    return best
+
+
+def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False):
     """Solve core constraints first and each independent sixty-piece orbit."""
     work=cube.entered()
     g=work.geometry
@@ -514,13 +654,18 @@ def solve_icosahedron(cube,cancel=None,progress=None):
             continue
         macro=core['position_cycles'][str(index)]
         primitive=tuple(Move(*move) for move in macro['word'])
-        transports=Transports(work,orbit,tuple(macro['base']),cancel,both_directions=True)
+        transports=Transports(work,orbit,tuple(macro['base']),cancel,both_directions=True,
+                              primitive=primitive)
         if len(g.pieces[orbit[0]])==1:
             # Single-colour core centres have no visible identity, so equivalent
             # cycle splits and processing orders are searched for the shortest
             # replay. Multicolour corners and edges keep their fixed split.
             execute(orbit_word(transports,orbit,destination,primitive,solution,
                                alternatives=True))
+        elif replan_positions:
+            plan = orbit_word(transports, orbit, destination, primitive, solution,
+                              alternatives=True, search_budget=.06)
+            execute(costed_cycle_word(transports, orbit, destination, primitive, plan, solution, budget=.14))
         else:
             for cycle in cycles:
                 execute(transports.conjugate(tuple(orbit[i] for i in cycle),primitive))
@@ -559,9 +704,22 @@ def solve_icosahedron(cube,cancel=None,progress=None):
             continue
         macro=record['cycles'][str(index)]
         primitive=tuple(Move(*move) for move in macro['word'])
-        transports=Transports(work,orbit,tuple(macro['base']),cancel,both_directions=True)
-        execute(orbit_word(transports,orbit,destination,primitive,solution,
-                           alternatives=len(g.pieces[orbit[0]])==1))
+        roots = None
+        if cube.n == 5:
+            from solver.polyhedral_cycle_symmetry import cycle_variants
+            slots = {s for p in orbit for s in g.pieces[p]}
+            protected = tuple(s for s in range(len(g.stickers)) if s not in slots)
+            roots = cycle_variants(work, orbit, primitive, protected, cancel)
+        transports=Transports(work,orbit,tuple(macro['base']),cancel,both_directions=True,
+                              primitive=primitive,cycle_roots=roots)
+        is_centre = len(g.pieces[orbit[0]]) == 1
+        word = orbit_word(transports,orbit,destination,primitive,solution,alternatives=is_centre)
+        if cube.n >= 4:
+            word = costed_cycle_word(transports, orbit, destination, primitive, word, solution, budget=.14)
+        if cube.n == 5 and is_centre:
+            from solver.polyhedral_reduction import color_orbit_word
+            word = color_orbit_word(work, transports, orbit, primitive, word, solution, budget=.075)
+        execute(word)
     if not work.is_solved():
         raise ValueError('Icosamate reduction replay failed')
     return simplify(solution,5)

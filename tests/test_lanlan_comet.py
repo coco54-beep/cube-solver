@@ -3,7 +3,7 @@ from collections import Counter
 import json,math
 import pytest
 from cube.lanlan_comet import LanlanCometCube,shell,material_cells,structure,CUT,placements
-from cube.lanlan_comet_aligned import generators,scrambled,AlignedComet
+from cube.lanlan_comet_aligned import generators,scrambled,AlignedComet,expand
 from cube.compound_solids import volume,tetrahedral_shell
 from cube.crazy_comet import vertices,observed_colors
 from cube.polyhedral import Move,EDGE_AXES,dot,key,rotate
@@ -55,6 +55,8 @@ def test_one_preparation_exchanges_have_their_own_exact_colour_group():
         for beta,action,word in row:
             assert action[point]==beta and all(action[i]==i for i in fixed)
             assert apply_word(g,word)==action
+            if len(g.pieces[g.stickers[point].piece]) == 2:
+                assert len(expand(word)) <= 50
         fixed.append(point)
     assert len(base)==156 and ASSET.stat().st_size<100000
 
@@ -67,10 +69,12 @@ def test_observed_colours_and_jumbled_frames_reentered_without_history(seed,leng
     entered=LanlanCometCube.from_observation(json.loads(json.dumps(source.observation_data())))
     assert not hasattr(entered,'history')
     before=entered.signature();word=solve(entered)
+    assert len(word) <= 1800
     replay=entered.clone().apply_moves(word)
     assert replay.is_solved() and entered.signature()==before
     flat=scrambled(seed,length,jumble=False)
     entered=LanlanCometCube(paints=observed_colors(flat));word=solve(entered)
+    assert len(word) <= 1800
     assert entered.clone().apply_moves(word).is_solved()
 
 

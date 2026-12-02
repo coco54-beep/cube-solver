@@ -87,4 +87,38 @@ def test_manual_world_colour_reentry_solves_without_history(seed,length):
     source=scrambled(seed,length);entered=TwinsState(paints=observed_colors(source));before=entered.signature()
     assert not hasattr(entered,'history')
     word=solve(entered,seconds=60.)
+    assert len(word) <= 850
     assert entered.clone().apply_moves(word).is_solved() and entered.signature()==before
+
+
+def test_short_core_formulas_protect_completed_slots_and_leave_three_petal_orbits():
+    from cube.twins_cad_reduced import AlignedReducedTwins
+    from solver.polyhedral import apply_word
+    from solver.twins import _profile
+
+    data = _profile.data()
+    geometry = AlignedReducedTwins().geometry
+    assert len(data['core_points']) == 72
+    assert [len(row['slots']) for row in data['leaf_stages']] == [24, 24, 24]
+    base, rows = _profile.prepared()
+    for level, (slot, row) in enumerate(zip(base, rows)):
+        assert len(geometry.pieces[geometry.stickers[slot].piece]) in (2, 3)
+        for target, permutation, word in row:
+            assert len(word) <= 20
+            assert apply_word(geometry, word) == permutation
+            assert permutation[slot] == target
+            assert all(permutation[s] == s for s in base[:level])
+
+
+def test_short_solver_restores_jumbled_observation():
+    from solver.twins import solve
+
+    source = scrambled(7, 100, jumble=True)
+    with pytest.raises(ValueError, match='copter.align_first'):
+        observed_colors(source)
+    entered = TwinsState.from_observation(json.loads(json.dumps(source.observation_data())))
+    before = entered.signature()
+    word = solve(entered)
+    assert len(word) <= 850
+    assert entered.signature() == before
+    assert entered.clone().apply_moves(word).is_solved()

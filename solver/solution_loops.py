@@ -3,6 +3,8 @@ from solver.polyhedral import inverse,simplify
 from collections import OrderedDict
 from time import monotonic
 
+from cube.polyhedral import Move
+
 _RULES=OrderedDict()
 _REWRITE_KINDS={'fto','skewb','pyraminx','moyu','dino','war_drum','blossom','clover','eight_petals'}
 
@@ -33,47 +35,57 @@ def _short_actions(cube,cancel):
     return rules
 
 
-def _commute_reduce(cube,word,cancel=None,budget=1.0):
-    """Bubble commuting turns together so adjacent turns can cancel.
+def _commute_reduce(cube, word, cancel=None, budget=1.0):
+    """Merge a turn with the nearest matching layer it can legally cross to.
 
-    Turns with disjoint moving sets commute. Transport macros interleave setup
-    moves from different axes, so a pure adjacent-block simplifier leaves
-    many cancellations on the table. Reordering is only ever a swap of two
-    commuting permutations, so the word stays equivalent.
+    Merge immediately while crossing commuting turns. Moving them first and
+    merging only adjacent turns can leave inverse pairs interleaved.
     """
-    if len(word)<8:
-        return tuple(word)
-    order=cube.geometry.spec.turn_order
-    cache={}
+    geometry = cube.geometry
+    order = geometry.spec.turn_order
+    supports = {}
+    commutes = {}
 
     def support(move):
-        key=(move.axis,move.layer,move.amount)
-        value=cache.get(key)
-        if value is None:
-            perm=cube.geometry.permutation(move)
-            value=frozenset(i for i,p in enumerate(perm) if p!=i)
-            cache[key]=value
-        return value
+        if move not in supports:
+            perm = geometry.permutation(move)
+            supports[move] = perm, frozenset(i for i, p in enumerate(perm) if p != i)
+        return supports[move]
 
-    deadline=monotonic()+max(0.0,budget)
-    out=[]
-    for index,move in enumerate(word):
-        if index%64==0 and cancel and cancel():
+    def can_cross(left, right):
+        pair = frozenset((left, right))
+        if pair not in commutes:
+            a, moving_a = support(left)
+            b, moving_b = support(right)
+            commutes[pair] = moving_a.isdisjoint(moving_b) or (
+                all(a[b[i]] == b[a[i]] for i in moving_a)
+                and all(a[b[i]] == b[a[i]] for i in moving_b))
+        return commutes[pair]
+
+    deadline = monotonic() + max(0., budget)
+    result = []
+    for index, move in enumerate(word):
+        if index % 64 == 0 and cancel and cancel():
             raise InterruptedError()
-        if monotonic()>deadline:
-            out.extend(word[index:])
+        if monotonic() > deadline:
+            result.extend(word[index:])
             break
-        moving=support(move)
-        position=len(out)
-        while position>0:
-            previous=out[position-1]
-            if ((previous.axis==move.axis and previous.layer==move.layer)
-                    or support(previous).isdisjoint(moving)):
-                position-=1
-            else:
+        for position in range(len(result)-1, -1, -1):
+            previous = result[position]
+            if previous.axis == move.axis and previous.layer == move.layer:
+                amount = (previous.amount + move.amount) % order
+                if amount:
+                    result[position] = Move(move.axis, move.layer, amount)
+                else:
+                    del result[position]
                 break
-        out.insert(position,move)
-    return simplify(out,order)
+            if not can_cross(previous, move):
+                result.insert(position+1, move)
+                break
+        else:
+            result.insert(0, move)
+    return simplify(result, order)
+
 
 
 def _replay_solved(cube,word,cancel=None):
@@ -105,7 +117,8 @@ def _replay_solved(cube,word,cancel=None):
 def shorten_polyhedral_word(cube,word,cancel=None):
     original=tuple(word)
     candidate=original
-    if cube.puzzle_kind in _REWRITE_KINDS and len(cube.colors)<=256 and len(original)>32:
+    rewrite = cube.puzzle_kind in _REWRITE_KINDS or (cube.puzzle_kind == 'megaminx' and cube.n == 3)
+    if rewrite and len(cube.colors)<=256 and len(original)>32:
         from solver.pentahedron_high import _rewrite
         candidate=_rewrite(cube,original,_short_actions(cube,cancel),cancel)
     if len(candidate)>32:
@@ -118,55 +131,94 @@ def shorten_polyhedral_word(cube,word,cancel=None):
     return tuple(candidate) if _replay_solved(cube,candidate,cancel) else original
 
 
-def _state_bridges(cube,word,cancel=None,budget=.75):
-    """Replace a long part of the solution by one legal fixed-slot turn.
-
-    Compare full colours, never just a hash or the number of correct pieces.
-    The caller verifies the resulting solution. This is for fixed permutation
-    models only: a shape-changing puzzle needs its complete physical state.
-    """
+def _state_bridges(cube, word, cancel=None, budget=.75):
+    """Choose the cheapest route through recorded states and one-turn shortcuts."""
     from solver.polyhedral_optimize import _atoms
     try:
         import numpy as np
     except ImportError:
         return tuple(word)
-    deadline=monotonic()+max(0.,budget)
+
+    deadline = monotonic() + max(0., budget)
+
     def check():
-        if cancel and cancel():raise InterruptedError()
-        return monotonic()<deadline
-    if not check():return tuple(word)
-    state=bytes(cube.colors);states=[state];last={state:0};actions=OrderedDict()
-    limit=min(4096,max(1,8*1024*1024//max(1,len(state))))
-    dtype=np.uint16 if len(state)<=65536 else np.uint32
-    action_limit=max(1,4*1024*1024//max(1,len(state)*np.dtype(dtype).itemsize))
+        if cancel and cancel():
+            raise InterruptedError()
+        return monotonic() < deadline
+
+    if not check():
+        return tuple(word)
+    state = bytes(cube.colors)
+    states = [state]
+    actions = OrderedDict()
+    limit = min(4096, max(1, 8*1024*1024 // max(1, len(state))))
+    dtype = np.uint16 if len(state) <= 65536 else np.uint32
+    action_limit = max(1, 4*1024*1024 // max(1, len(state)*np.dtype(dtype).itemsize))
+
     def action(move):
-        found=actions.get(move)
+        found = actions.get(move)
         if found is None:
-            found=np.asarray(cube.geometry.inverse_permutation(move),dtype=dtype)
-            actions[move]=found
-            if len(actions)>action_limit:actions.popitem(last=False)
-        else:actions.move_to_end(move)
+            found = np.asarray(cube.geometry.inverse_permutation(move), dtype=dtype)
+            actions[move] = found
+            if len(actions) > action_limit:
+                actions.popitem(last=False)
+        else:
+            actions.move_to_end(move)
         return found
-    for index,move in enumerate(word[:limit]):
-        if index%64==0 and not check():return tuple(word)
-        state=np.frombuffer(state,dtype=np.uint8)[action(move)].tobytes()
-        states.append(state);last[state]=index+1
-    atoms=[]
-    for move in _atoms(cube):
-        if not check():return tuple(word)
-        atoms.append((move,action(move)))
-        if len(atoms)>=action_limit:break
-    result=[];index=0
-    while index<len(states)-1:
-        if not check():break
-        source=np.frombuffer(states[index],dtype=np.uint8)
-        best=index+1;shortcut=None
-        for move,permutation in atoms:
-            end=last.get(source[permutation].tobytes(),-1)
-            if end>best:best=end;shortcut=move
-        result.append(word[index] if shortcut is None else shortcut)
-        index=best
-    return simplify(tuple(result)+tuple(word[index:]),cube.geometry.spec.turn_order)
+
+    for index, move in enumerate(word[:limit]):
+        if index % 64 == 0 and not check():
+            return tuple(word)
+        state = np.frombuffer(state, dtype=np.uint8)[action(move)].tobytes()
+        states.append(state)
+
+    atoms = _atoms(cube)[:action_limit]
+    if not atoms:
+        return tuple(word)
+    indices = np.empty((len(atoms), len(state)), dtype=dtype)
+    for index, move in enumerate(atoms):
+        if not check():
+            return tuple(word)
+        indices[index] = action(move)
+    actions.clear()
+
+    # Scan backwards so the cost of following any shortcut is already known.
+    # Repeated full-colour states can be reached for free. Store their cheapest
+    # suffix, which need not belong to their last occurrence.
+    last_index = len(states)-1
+    successors = [None] * last_index
+    best_suffix = {states[-1]: (0, last_index)}
+    first_searched = last_index
+    next_cost = 0
+    for index in range(last_index-1, -1, -1):
+        if not check():
+            break
+        state = states[index]
+        cost = next_cost + 1
+        end, turn = index+1, word[index]
+        repeated = best_suffix.get(state)
+        if repeated is not None and repeated[0] < cost:
+            cost, end = repeated
+            turn = None
+        source = np.frombuffer(state, dtype=np.uint8)
+        for move, target in zip(atoms, source[indices]):
+            shorter = best_suffix.get(target.tobytes())
+            if shorter is not None and shorter[0] + 1 < cost:
+                cost, end = shorter[0] + 1, shorter[1]
+                turn = move
+        successors[index] = end, turn
+        best_suffix[state] = cost, index
+        first_searched, next_cost = index, cost
+
+    result = list(word[:first_searched])
+    index = first_searched
+    while index < last_index:
+        index, turn = successors[index]
+        if turn is not None:
+            result.append(turn)
+    result.extend(word[last_index:])
+    return simplify(result, cube.geometry.spec.turn_order)
+
 
 
 def shorten_visible_loops(cube,word,cancel=None):

@@ -1,0 +1,50 @@
+[
+  {
+    "kind": "mixup_plus_344",
+    "seed": 20261104,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 60.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-after-update\\inputs\\mixup_plus_344-20261104-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.688,
+    "success": false,
+    "moves": 0,
+    "failure_category": "cancelled",
+    "solve_seconds": 60.031,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      }
+    ],
+    "message": "Cancelled",
+    "evaluation_budget_hit": true,
+    "seconds": 62.719
+  },
+  {
+    "kind": "mixup_plus_344",
+    "seed": 3,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 60.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-after-update\\inputs\\mixup_plus_344-3-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.875,
+    "success": false,
+    "moves": 0,
+    "failure_category": "cancelled",
+    "solve_seconds": 60.031,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      }
+    ],
+    "message": "Cancelled",
+    "evaluation_budget_hit": true,
+    "seconds": 62.906
+  }
+]

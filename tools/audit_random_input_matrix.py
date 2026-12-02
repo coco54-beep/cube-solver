@@ -4,6 +4,7 @@ Adapters are listed explicitly. This checks data entry/matching, not GUI taps;
 the separate real-controls tests remain necessary. No inverse scramble is used.
 """
 import argparse,json,random,sys,threading,os
+from functools import partial
 from pathlib import Path
 from time import monotonic
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -22,7 +23,7 @@ BASE_SUPPORTED=tuple(MIXUP_MODELS)+('camouflage_3','tangram','tangram_extreme')+
 from vision.scan_profiles import SUPPORTED as PHOTO_MODELS
 FIXED.update({kind:orders[0] for kind,orders in PHOTO_MODELS.items()
               if kind not in set(BASE_SUPPORTED)|PLAY_ONLY_KINDS|{'pandora','tangram'} and kind not in CUBOIDS})
-SUPPORTED=tuple(dict.fromkeys(BASE_SUPPORTED+tuple(FIXED)+tuple(CUBOIDS)))
+SUPPORTED=tuple(dict.fromkeys(BASE_SUPPORTED+tuple(FIXED)+tuple(CUBOIDS)+tuple(sorted(PLAY_ONLY_KINDS))))
 ADDITIONAL=tuple(kind for kind in SUPPORTED if kind not in BASE_SUPPORTED)
 
 
@@ -32,7 +33,7 @@ def enter(kind,seed,length,folder):
         import tools.audit_state_pipeline as prior
         prior.OUT=folder
         cube,path=prior.reenter(kind,seed,length)
-        return cube,path,'visible panels / fixed bandage layout'
+        return cube,path,'six-view observations' if kind in CUBOIDS else 'visible panels / fixed bandage layout'
     if kind in FIXED_SHAPE_KINDS:
         from cube.cuboid import CuboidCube
         from cube.polyhedral_scramble import scramble
@@ -75,10 +76,21 @@ def enter(kind,seed,length,folder):
         from cube.cube4 import Cube4
         from cube.cube5 import Cube5
         from cube.conversion import cubies_to_facelets,facelets_to_cubies
-        from demo.expanded_support import scramble
+        from cube.validation import validate_2x2, validate_3x3, validate_4x4, validate_5x5
         n=int(kind.split('_')[1]);cls={2:Cube2,3:Cube3,4:Cube4,5:Cube5}[n]
-        source=scramble(cls.solved(),seed,length);payload=cubies_to_facelets(source.cubies,n)
+        source=cls.solved()
+        rng=random.Random(seed)
+        previous=None
+        for _ in range(length):
+            face=rng.choice([face for face in 'UDLRFB' if face!=previous])
+            layer=face.lower() if n>=4 and rng.randrange(2) else face
+            source.apply_move(layer+rng.choice(('', "'", '2')))
+            previous=face
+        payload=cubies_to_facelets(source.cubies,n)
         def rebuild(data):
+            validate={2:validate_2x2,3:validate_3x3,4:validate_4x4,5:validate_5x5}[n]
+            errors=validate(data,lang='en')
+            assert not errors,errors
             cubies=facelets_to_cubies(data,n)
             if n==4:
                 from solver.solver4 import _rebuild_center_homes
@@ -103,15 +115,51 @@ def enter(kind,seed,length,folder):
     return cube,str(path),method
 
 
+def restore_play_state(kind, seed, length):
+    """Exercise only the supported play and session path for these models."""
+    from app.session import decode, encode
+    from cube.edge_jumbling import FACTORIES, scrambled
+    from cube import spherical_jumbling  # Registers Clover and Bauhinia.
+    from cube.butterflower_aligned import scrambled as butterflower
+    from cube.copter_input import scrambled as curvy_copter
+    from cube.flower_copter_aligned import scrambled as flower
+    from cube.hexagram_aligned import scrambled as hexagram
+    from cube.lanlan_comet_aligned import scrambled as comet
+    from cube.suncube_aligned import scrambled as suncube
+    from cube.twins_pcubes_aligned import scrambled as twins
+
+    factories = {
+        'lanlan_butterflower': butterflower,
+        'lanlan_curvy_copter': curvy_copter,
+        'lanlan_flower_copter': partial(flower, shape=True),
+        'lanlan_hexagram': partial(hexagram, jumble=False),
+        'lanlan_comet_physical': comet,
+        'mf8_suncube_2': suncube,
+        'mf8_twins': twins,
+    }
+    factory = partial(scrambled, kind) if kind in FACTORIES else factories[kind]
+    source = factory(seed=seed, length=length)
+    cube = decode(json.loads(json.dumps(encode(source))))
+    assert type(cube) is type(source) and cube.signature() == source.signature()
+    return cube
+
+
 def run(kind,seed,length,folder,budget):
     from services.solution_cache import clear
     from solver.search_resume import clear as clear_search
     clear();clear_search();row=dict(kind=kind,seed=seed,scramble_turns=length,evaluation_budget_seconds=budget);started=monotonic()
     stage='input'
+    play_only=kind in PLAY_ONLY_KINDS
     try:
-        cube,path,method=enter(kind,seed,length,folder/'inputs')
-        row.update(input_file=path,input_method=method,history_empty=True,visible_entry_matches=True,
-                   input_seconds=round(monotonic()-started,3))
+        if play_only:
+            stage='play_restore'
+            row['input_method']='built-in scramble and saved play session'
+            cube=restore_play_state(kind,seed,length)
+            row.update(play_state_restored=True,history_empty=not bool(getattr(cube,'history',None)))
+        else:
+            cube,path,method=enter(kind,seed,length,folder/'inputs')
+            row.update(input_file=path,input_method=method,history_empty=True,visible_entry_matches=True)
+        row['input_seconds']=round(monotonic()-started,3)
         stage='solve';solve_started=monotonic()
         events=[]
         def progress(payload):
@@ -126,13 +174,16 @@ def run(kind,seed,length,folder,budget):
                    solve_seconds=round(monotonic()-solve_started,3),
                    progress_stages=events[-20:],
                    message=result.message,evaluation_budget_hit=token.is_set())
+        if not result.success:
+            row['failed_stage']=stage
         if result.success:
             stage='replay';replay_started=monotonic()
             replay=cube.clone()
             for move in result.moves:replay.apply_move(move)
             row['replay_solved']=replay.is_solved();assert replay.is_solved()
             row['replay_seconds']=round(monotonic()-replay_started,3)
-        assert not getattr(cube,'history',None) and not getattr(cube,'scramble_history',None)
+        if not play_only:
+            assert not getattr(cube,'history',None) and not getattr(cube,'scramble_history',None)
     except Exception as exc:row.update(success=False,failed_stage=stage,error=type(exc).__name__+': '+str(exc))
     row['seconds']=round(monotonic()-started,3)
     return row

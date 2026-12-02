@@ -1,7 +1,7 @@
 """Coordinate-based commutators for variable order cubes.
 
 Atoms are isolated slices (face, coordinate, quarter-turn count). They are
-expanded to this application's wide-turn notation only at the public boundary.
+encoded as player moves only at the public boundary.
 No scramble history or cubie.home fields are used to identify entered pieces.
 """
 from collections import Counter, defaultdict, deque
@@ -29,11 +29,17 @@ def move_point(p, atom):
     return p
 
 
-def expand(seq, n):
+def expand(seq, n, *, inner_turns=False):
     values = coord_values(n)
     result = []
     for face, coordinate, count in seq:
-        ordered = sorted(values, reverse=FACE_AXIS_SIGN[face][1] > 0)
+        axis, sign = FACE_AXIS_SIGN[face]
+        if inner_turns and can_turn_inner(n, coordinate):
+            from cube.ghost import band_token
+            angle = {1: -90 * sign, 2: 180, 3: 90 * sign}[count]
+            result.append(band_token(axis, (coordinate,), angle))
+            continue
+        ordered = sorted(values, reverse=sign > 0)
         k = ordered.index(coordinate) + 1
         suffix = {1: "", 2: "2", 3: "'"}[count]
         result.append((str(k) if k > 1 else "") + face + suffix)
@@ -41,6 +47,12 @@ def expand(seq, n):
             result.append((str(k - 1) if k > 2 else "") + face
                           + {1: "'", 2: "2", 3: ""}[count])
     return result
+
+
+def can_turn_inner(n, coordinate):
+    # Keep rigid odd-order middle turns in wide notation. Physical M/E/S moves
+    # use that same layer while preserving fixed centres.
+    return 0 < abs(coordinate) < get_d_maxc(n)[1]
 
 
 @lru_cache(maxsize=32)

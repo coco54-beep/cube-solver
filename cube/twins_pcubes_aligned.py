@@ -112,7 +112,14 @@ class AlignedTwinsPCubes(AlignedPisces):
         if len(self.colors)!=len(self.geometry.stickers):raise ValueError('Wrong reference Twins field count')
 
 
-def expand(word):return expand_circuits(word,generators())
+@lru_cache(maxsize=128)
+def _physical_action(axis, amount):
+    return expand_circuits((Move(axis, 0, amount),), generators())
+
+
+def expand(word):
+    from cube.copter_aligned import compact
+    return compact(turn for move in word for turn in _physical_action(move.axis, move.amount))
 
 
 def scrambled(seed=None,length=30,cancel=None,jumble=True):

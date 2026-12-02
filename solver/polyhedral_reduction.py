@@ -8,7 +8,7 @@ from time import monotonic
 
 import numpy as np
 
-from cube.polyhedral import PolyhedralPuzzle, Move, dot
+from cube.polyhedral import PolyhedralPuzzle, Move, dot, solved_colors
 from solver.polyhedral import (compose,inverse,apply_word,inverse_word,simplify,
                               piece_orbits,identify,solve_minx)
 from solver.nxn_orbits import three_cycles
@@ -441,8 +441,12 @@ class Transports:
     (c a b), so every BFS state is folded to the smallest rotation. That folds
     the search space about threefold; the reconstructed word still lands on a
     rotation of the requested cycle, which realises the same permutation.
+
+    Supplying the primitive adds its verified symmetric copies as starting
+    states. This makes setup distance the minimum over those copies.
     """
-    def __init__(self,cube,orbit,base,cancel=None,both_directions=False):
+    def __init__(self,cube,orbit,base,cancel=None,both_directions=False,*,primitive=None,
+                 cycle_roots=None):
         g=cube.geometry
         index={p:i for i,p in enumerate(orbit)}
         self.size=len(orbit)
@@ -466,9 +470,22 @@ class Transports:
         self.moves=tuple(moves)
         self.size2=self.size*self.size
         a,b,c=(index[p] for p in base)
-        self.roots={self._canon(a,b,c):False}
+        self.centre_goal=None
+        self.roots={self._canon(a,b,c):(None,False)}
         if both_directions:
-            self.roots[self._canon(a,c,b)]=True
+            self.roots[self._canon(a,c,b)]=(None,True)
+        if primitive is not None:
+            if cycle_roots is None:
+                from solver.polyhedral_cycle_symmetry import rotated_cycles
+                cycle_roots=rotated_cycles(cube,tuple(base),primitive,cancel)
+            for target,word in cycle_roots:
+                x,y,z=(index[p] for p in target)
+                self.roots.setdefault(self._canon(x,y,z),(word,False))
+                if both_directions:
+                    self.roots.setdefault(self._canon(x,z,y),(word,True))
+            if self.size<=96 and all(len(g.pieces[p])==1 for p in orbit):
+                goal=solved_colors(cube)
+                self.centre_goal=tuple(goal[g.pieces[p][0]] for p in orbit)
         self.index=index
         self.cancel=cancel
         self.order=g.spec.turn_order
@@ -557,9 +574,11 @@ class Transports:
         concatenated plan once; the concatenation is equivalent and avoids a
         per-cycle simplify pass.
         """
-        path,reverse=self._transport(target,deadline)
+        path,(rotated,reverse)=self._transport(target,deadline)
         order=self.order
-        macro=inverse_word(primitive,order) if reverse else primitive
+        macro=primitive if rotated is None else rotated
+        if reverse:
+            macro=inverse_word(macro,order)
         word=inverse_word(path,order)+macro+path
         return simplify(word,order) if simplify_result else word
 
@@ -591,6 +610,28 @@ def joined_length(prefix,suffix,order):
 
 def orbit_word(transports,orbit,destination,primitive,prefix=(),alternatives=True,
                search_budget=0.08):
+    """Compare equivalent orbit solutions by their joined playback length."""
+    best=_labelled_orbit_word(transports,orbit,destination,primitive,prefix,
+                              alternatives,search_budget)
+    if not best or not alternatives or transports.centre_goal is None or search_budget<=0:
+        return best
+
+    from solver.centre_assignments import centre_assignments
+    prefix=simplify(prefix,transports.order)
+    physical_cost = getattr(transports, 'physical_cost', None)
+    cost_of = physical_cost or (lambda word: joined_length(prefix, word, transports.order))
+    best_cost=cost_of(best)
+    for candidate in centre_assignments(transports.centre_goal,destination,transports.cancel):
+        word=_labelled_orbit_word(transports,orbit,candidate,primitive,prefix,
+                                  True,max(.005,search_budget*.35))
+        cost=cost_of(word)
+        if cost<best_cost:
+            best,best_cost=word,cost
+    return best
+
+
+def _labelled_orbit_word(transports,orbit,destination,primitive,prefix,alternatives,
+                         search_budget):
     """Compare a few equivalent decompositions, keeping the original as fallback.
 
     Relabel before splitting into three-cycles, then map back to actual pieces.
@@ -625,7 +666,9 @@ def orbit_word(transports,orbit,destination,primitive,prefix=(),alternatives=Tru
     if not alternatives or not best:
         return best
     prefix=simplify(prefix,order)
-    best_cost=joined_length(prefix,best,order)
+    physical_cost = getattr(transports, 'physical_cost', None)
+    cost_of = physical_cost or (lambda word: joined_length(prefix, word, order))
+    best_cost=cost_of(best)
     deadline=monotonic()+max(0.0,search_budget)
     variants=(tuple(reversed(labels)),labels[size//3:]+labels[:size//3],
               labels[2*size//3:]+labels[:2*size//3])
@@ -640,7 +683,7 @@ def orbit_word(transports,orbit,destination,primitive,prefix=(),alternatives=Tru
             candidate=plan(variant,deadline)
         except TimeoutError:
             break
-        cost=joined_length(prefix,candidate,order)
+        cost=cost_of(candidate)
         if cost<best_cost:
             best,best_cost=candidate,cost
         if cost<current_cost:
@@ -654,7 +697,7 @@ def orbit_word(transports,orbit,destination,primitive,prefix=(),alternatives=Tru
             candidate=plan(variant,deadline,reverse=True)
         except TimeoutError:
             break
-        cost=joined_length(prefix,candidate,order)
+        cost=cost_of(candidate)
         if cost<best_cost:
             best,best_cost=candidate,cost
 
@@ -686,7 +729,7 @@ def orbit_word(transports,orbit,destination,primitive,prefix=(),alternatives=Tru
             candidate=plan(variant,deadline)
         except TimeoutError:
             break
-        cost=joined_length(prefix,candidate,order)
+        cost=cost_of(candidate)
         if cost<best_cost:
             best,best_cost=candidate,cost
         # A modest annealing chance prevents the search from stopping at the
@@ -697,12 +740,120 @@ def orbit_word(transports,orbit,destination,primitive,prefix=(),alternatives=Tru
     return best
 
 
-def color_orbit_word(cube,transports,orbit,primitive,fallback,prefix=(),budget=.3):
+@lru_cache(maxsize=4)
+def _oriented_triples(size):
+    # Two directions per unordered triple, with the smallest index first.
+    a, b, c = np.ogrid[:size, :size, :size]
+    triples = np.argwhere((a < b) & (a < c) & (b != c))
+    triples.setflags(write=False)
+    return triples
+
+
+def _cycle_splits(destination, triples):
+    """Find three-cycles that reduce the minimum remaining cycle count by one."""
+    size = len(destination)
+    cycle = np.full(size, -1, dtype=np.intp)
+    index = np.empty(size, dtype=np.intp)
+    length = np.empty(size, dtype=np.intp)
+    for first in range(size):
+        if cycle[first] >= 0:
+            continue
+        point = first
+        members = []
+        while cycle[point] < 0:
+            cycle[point] = first
+            index[point] = len(members)
+            members.append(point)
+            point = destination[point]
+        length[members] = len(members)
+
+    a, b, c = triples.T
+    ab, bc, ca = cycle[a] == cycle[b], cycle[b] == cycle[c], cycle[c] == cycle[a]
+    da = (index[b] - index[a]) % length[a]
+    db = (index[c] - index[b]) % length[b]
+    dc = (index[a] - index[c]) % length[c]
+    # A split leaves at least two odd fragments. A join sheds an odd
+    # fragment from one even cycle and adds the remainder to the other.
+    splitting = ab & bc & (da + db + dc == length[a]) & ((da % 2 + db % 2 + dc % 2) >= 2)
+    even = (length[a] % 2 == 0) & (length[b] % 2 == 0) & (length[c] % 2 == 0)
+    joining = even & ((ab & ~bc & (da % 2 != 0)) |
+                      (bc & ~ca & (db % 2 != 0)) |
+                      (ca & ~ab & (dc % 2 != 0)))
+    return splitting | joining
+
+
+def costed_cycle_word(transports, orbit, destination, primitive, fallback, prefix, budget=.12):
+    """Choose cheaper pivot points while keeping the exact piece permutation."""
+    if not fallback or not 5 <= len(orbit) <= 64:
+        return fallback
+    deadline = monotonic() + budget
+    cancel = transports.cancel
+    order = transports.order
+    triples = _oriented_triples(len(orbit))
+    a, b, c = triples.T
+    codes = a * transports.size2 + b * transports.size + c
+    parents = transports.parents
+    seen = parents[codes] >= 0
+    ids = np.flatnonzero(seen)
+    cursor = codes[ids].copy()
+    depth = np.zeros(len(cursor), dtype=np.intp)
+    while len(cursor):
+        if cancel and cancel():
+            raise InterruptedError()
+        if monotonic() >= deadline:
+            return fallback
+        next_cursor = parents[cursor]
+        moving = next_cursor != cursor
+        if not np.any(moving):
+            break
+        depth += moving
+        cursor = next_cursor
+    root_cost = {code: len(word) if word is not None else len(primitive)
+                 for code, (word, _) in transports.roots.items()}
+    root_lengths = np.zeros(len(parents), dtype=np.intp)
+    for code, cost in root_cost.items():
+        root_lengths[code] = cost
+    estimate = np.zeros(len(triples), dtype=np.intp)
+    estimate[ids] = 2 * depth + root_lengths[cursor]
+
+    state = np.asarray(destination, dtype=np.intp).copy()
+    goal = np.arange(len(state))
+    prefix = simplify(prefix, order)
+    word = ()
+    while not np.array_equal(state, goal):
+        if cancel and cancel():
+            raise InterruptedError()
+        if monotonic() >= deadline:
+            return fallback
+        unfinished = state != goal
+        ids = ids[unfinished[a[ids]] & unfinished[b[ids]] & unfinished[c[ids]]]
+        available = ids[_cycle_splits(state, triples[ids])]
+        if not len(available):
+            return fallback
+        x, y, z = triples[available].T
+        placed = ((state[z] == x).astype(int) + (state[x] == y) + (state[y] == z))
+        choices = np.lexsort((-placed, estimate[available]))
+        joined = simplify(prefix + word, order)
+        best = None
+        for i in choices[:16]:
+            x, y, z = map(int, triples[available[i]])
+            macro = transports.conjugate(tuple(orbit[p] for p in (x, y, z)), primitive, deadline)
+            rank = joined_length(joined, macro, order), -int(placed[i])
+            if best is None or rank < best[0]:
+                best = rank, (x, y, z), macro
+        _, (x, y, z), macro = best
+        state[x], state[y], state[z] = state[z], state[x], state[y]
+        word = simplify(word + macro, order)
+    return word if joined_length(prefix, word, order) < joined_length(prefix, fallback, order) else fallback
+
+
+def color_orbit_word(cube,transports,orbit,primitive,fallback,prefix=(),budget=.3,*,
+                     protected=None):
     """Plan singleton cycles by colour, retaining the proven labelled plan.
 
     A same-colour spare can absorb a two-piece exchange. Each chosen cycle
-    increases the number of correct colours; full replay also checks every
-    outside sticker before a shorter plan is accepted.
+    increases the number of correct colours. Replay checks the target colours
+    and the protected stickers, which default to every outside sticker.
     """
     if len(orbit)>96 or any(len(cube.geometry.pieces[p])!=1 for p in orbit):return fallback
     from cube.polyhedral import solved_colors
@@ -714,36 +865,42 @@ def color_orbit_word(cube,transports,orbit,primitive,fallback,prefix=(),budget=.
     slots=np.asarray([cube.geometry.pieces[p][0] for p in orbit],dtype=np.intp)
     goal=np.asarray(solved_colors(cube),dtype=np.int16)[slots]
     state=np.asarray(cube.colors,dtype=np.int16)[slots].copy()
-    # Two orientations per unordered triple, folded under cyclic rotation.
-    triples=np.asarray([(a,b,c) for a in range(len(orbit))
-                        for b in range(a+1,len(orbit))
-                        for c in range(a+1,len(orbit)) if b!=c],dtype=np.intp)
+    triples=_oriented_triples(len(orbit))
     if not len(triples):return fallback
     a,b,c=triples.T;word=[];order=transports.order
     # Reuse the already expanded setup tree from the fallback, without
     # allocating another transport search. Estimate actual setup length for
     # every candidate rather than preferring the first lexicographic triples.
     codes=a*transports.size2+b*transports.size+c
-    cursor=codes.copy();depth=np.zeros(len(codes),dtype=np.int16)
-    active=transports.parents[cursor]>=0;known=active.copy()
-    while np.any(active):
-        if not check():return fallback
-        ids=np.flatnonzero(active);parent=transports.parents[cursor[ids]]
-        moving=parent!=cursor[ids]
-        cursor[ids[moving]]=parent[moving];depth[ids[moving]]+=1
-        active[ids[~moving]]=False
-    depth[~known]=max(8,int(depth.max())+1)
-    estimate=2*depth+len(primitive)
+    physical_cost = getattr(transports, 'physical_cost', None)
+    if physical_cost is not None:
+        estimate = transports.distances[codes]
+    else:
+        cursor=codes.copy();depth=np.zeros(len(codes),dtype=np.int16)
+        active=transports.parents[cursor]>=0;known=active.copy()
+        while np.any(active):
+            if not check():return fallback
+            ids=np.flatnonzero(active);parent=transports.parents[cursor[ids]]
+            moving=parent!=cursor[ids]
+            cursor[ids[moving]]=parent[moving];depth[ids[moving]]+=1
+            active[ids[~moving]]=False
+        depth[~known]=max(8,int(depth.max())+1)
+        estimate=2*depth+len(primitive)
+    priority_stride = 4 * (int(estimate.max()) + 1)
     prefix=simplify(prefix,order);fallback=tuple(fallback)
     while not np.array_equal(state,goal):
         if not check():return fallback
         correct=state==goal
         gain=((state[c]==goal[a]).astype(int)+(state[a]==goal[b])+(state[b]==goal[c])
               -correct[a].astype(int)-correct[b]-correct[c])
-        valid=np.flatnonzero(gain>0)
+        valid=np.flatnonzero((gain > 0) & (estimate > 0))
         if not len(valid):return fallback
         # Compare actual conjugate/join costs only for promising proposals.
-        rank=np.lexsort((-gain[valid],estimate[valid],estimate[valid]/gain[valid]))
+        # Gains are 1, 2 or 3, so scaling the ratios by six keeps their
+        # ranking exact and allows a single stable integer sort.
+        steps, placed = estimate[valid], gain[valid]
+        priority = (6 * steps // placed) * priority_stride + 4 * steps - placed
+        rank=np.argsort(priority,kind='stable')
         ranked=valid[rank[:24]]
         chosen=None;joined=simplify(prefix+tuple(word),order)
         for i in ranked:
@@ -751,20 +908,25 @@ def color_orbit_word(cube,transports,orbit,primitive,fallback,prefix=(),budget=.
             triple=tuple(int(v) for v in triples[i])
             try:macro=transports.conjugate(tuple(orbit[v] for v in triple),primitive,deadline)
             except TimeoutError:return fallback
-            cost=joined_length(joined,macro,order)-len(joined)
+            cost=(physical_cost(macro) if physical_cost is not None else
+                  joined_length(joined,macro,order)-len(joined))
             score=(cost/max(1,int(gain[i])),cost,-int(gain[i]))
             if chosen is None or score<chosen[0]:chosen=score,triple,macro
         _,(x,y,z),macro=chosen
         word.extend(macro);state[x],state[y],state[z]=int(state[z]),int(state[x]),int(state[y])
     word=simplify(word,order)
-    if joined_length(prefix,word,order)>=joined_length(prefix,fallback,order):return fallback
+    cost_of = physical_cost or (lambda candidate: joined_length(prefix, candidate, order))
+    if cost_of(word) >= cost_of(fallback):return fallback
     expected=list(cube.colors)
     for slot,color in zip(slots,goal):expected[int(slot)]=int(color)
     probe=cube.entered()
     for i,move in enumerate(word):
         if i%64==0 and cancel and cancel():raise InterruptedError()
         probe.apply_move(move)
-    return tuple(word) if probe.colors==expected else fallback
+    valid = (probe.colors == expected if protected is None else
+             all(probe.colors[s] == expected[s] for s in slots) and
+             all(probe.colors[s] == expected[s] for s in protected))
+    return tuple(word) if valid else fallback
 
 
 def _macro_cost(macros):
@@ -822,14 +984,14 @@ def solve_high_minx(cube,cancel=None,progress=None):
         work=None
         beam_word=()
     try:
-        return _solve_high_minx_legacy(cube,cancel,progress)
+        return _solve_high_minx_legacy(cube,cancel,progress,try_inner=5<=cube.n<=10)
     except (InterruptedError,MemoryError):
         raise
     except Exception:
         return solve_reduced(cube,cancel,progress)
 
 
-def _solve_high_minx_legacy(cube,cancel=None,progress=None):
+def _solve_high_minx_legacy(cube,cancel=None,progress=None,*,try_inner=False):
     work=cube.entered()
     g=work.geometry
     if cancel and cancel():
@@ -856,10 +1018,57 @@ def _solve_high_minx_legacy(cube,cancel=None,progress=None):
     for move in solution:
         work.apply_move(move)
     targets={i:o for i,o in enumerate(orbits) if len(o)>1 and i not in core_orbits}
+    if not try_inner:
+        return _finish_minx_orbits(work,orbits,core_orbits,targets,solution,cancel,progress)
+
+    baseline=_finish_minx_orbits(work.entered(),orbits,core_orbits,targets,
+                                 list(solution),cancel,progress)
+    if len(baseline)<=500:
+        return baseline
+
+    # Some inner rings can correct many centres and wings at once while
+    # fixing every sticker of the reduced core. Compare the full cost of this
+    # alternative because fewer misplaced stickers alone do not imply a
+    # shorter finish. Keep the already solved baseline available.
+    from solver.high_minx_reduction import native_beam
+    from solver.polyhedral_optimize import _atoms
+    core_slots=tuple(s for i in core_orbits for p in orbits[i] for s in g.pieces[p])
+    positions=[p for orbit in targets.values() for p in orbit]
+    deadline=monotonic()+min(4.,cube.n*.4)
+
+    def check_alternative():
+        if cancel and cancel():
+            raise InterruptedError()
+        if monotonic()>=deadline:
+            raise TimeoutError('Optional inner-ring reduction budget reached')
+        return False
+
+    try:
+        allowed=[]
+        for move in _atoms(work):
+            check_alternative()
+            permutation=g.permutation(move)
+            if all(permutation[s]==s for s in core_slots):
+                allowed.append(move)
+        prefix=native_beam(work,positions,check_alternative,width=24,max_depth=16,
+                           allowed_moves=allowed)
+        if not prefix:
+            return baseline
+        candidate=_finish_minx_orbits(work,orbits,core_orbits,targets,solution+prefix,
+                                      check_alternative,None)
+        check_alternative()
+    except (TimeoutError, ValueError):
+        return baseline
+    return candidate if len(candidate)<len(baseline) else baseline
+
+
+def _finish_minx_orbits(work,orbits,core_orbits,targets,solution,cancel,progress):
+    g=work.geometry
     # High-order minx has many large independent piece orbits. Give the
     # equivalent three-cycle planner more time than the generic default, but
     # cap the combined search so 11th/13th-order puzzles stay responsive.
     orbit_search_budget=min(0.45,1.0/max(1,len(targets)))
+    use_short_cycles = work.n in (4, 5)
     from solver.minx_plans import core_orbit_plan
     prepared=core_orbit_plan(work,targets)
     baseline=prepared[0] if prepared is not None else primitives(work,targets,cancel)
@@ -889,6 +1098,8 @@ def _solve_high_minx_legacy(cube,cancel=None,progress=None):
         except ValueError:
             staged=None
     if staged is not None and (prepared is not None or _macro_cost(staged)<_macro_cost(baseline)):
+        use_variants = work.n >= 11 and prepared is not None
+        guarded = {s for i in core_orbits for p in orbits[i] for s in g.pieces[p]} if use_variants else None
         for stage,index in enumerate(order):
             if cancel and cancel():
                 raise InterruptedError()
@@ -902,12 +1113,25 @@ def _solve_high_minx_legacy(cube,cancel=None,progress=None):
             for home in orbit:
                 position=g.stickers[state[g.pieces[home][0]]].piece
                 destination[indexes[position]]=indexes[home]
+            cycle_roots = None
+            if use_variants:
+                from solver.polyhedral_cycle_symmetry import cycle_variants
+                protected = tuple(sorted(guarded))
+                cycle_roots = cycle_variants(work, orbit, primitive, protected, cancel)
+                guarded.update(s for p in orbit for s in g.pieces[p])
             if not three_cycles(destination):
                 continue
-            transports=Transports(work,orbit,base,cancel,both_directions=True)
+            transports=Transports(work,orbit,base,cancel,both_directions=True,primitive=primitive,
+                                  cycle_roots=cycle_roots)
+            is_centre = len(g.pieces[orbit[0]]) == 1
             word=orbit_word(transports,orbit,destination,primitive,solution,
-                            alternatives=len(g.pieces[orbit[0]])==1,
-                            search_budget=orbit_search_budget)
+                            alternatives=is_centre,search_budget=orbit_search_budget)
+            if use_short_cycles:
+                word = costed_cycle_word(transports, orbit, destination, primitive,
+                                         word, solution, budget=.07)
+            if use_variants and is_centre:
+                word = color_orbit_word(work, transports, orbit, primitive, word, solution,
+                                        budget=.065, protected=protected)
             for move in word:
                 work.apply_move(move)
             solution.extend(word)
@@ -931,10 +1155,13 @@ def _solve_high_minx_legacy(cube,cancel=None,progress=None):
         if not cycles:
             continue
         primitive,base=macros[index]
-        transports=Transports(work,orbit,base,cancel,both_directions=True)
+        transports=Transports(work,orbit,base,cancel,both_directions=True,primitive=primitive)
         word=orbit_word(transports,orbit,destination,primitive,solution,
                         alternatives=len(g.pieces[orbit[0]])==1,
                         search_budget=orbit_search_budget)
+        if use_short_cycles:
+            word = costed_cycle_word(transports, orbit, destination, primitive,
+                                     word, solution, budget=.07)
         plans.append((index,word))
 
     # These macros act on disjoint piece orbits, so their order is free.
@@ -962,6 +1189,15 @@ def _solve_high_minx_legacy(cube,cancel=None,progress=None):
 
 def solve_tetrahedral(cube,cancel=None,progress=None):
     """Solve the small orientation core, then the independent added orbits."""
+    if cube.puzzle_kind == 'fto' and cube.n == 5:
+        try:
+            return _solve_tetrahedral(cube, cancel, progress, use_short_cycles=True)
+        except ValueError:
+            pass
+    return _solve_tetrahedral(cube, cancel, progress)
+
+
+def _solve_tetrahedral(cube,cancel=None,progress=None,*,use_short_cycles=False):
     from solver.polyhedral_search import solve_core
     work=cube.entered()
     g=work.geometry
@@ -1095,6 +1331,13 @@ def solve_tetrahedral(cube,cancel=None,progress=None):
                     work.apply_move(move)
                 solution.extend(word)
         else:
+            if use_short_cycles:
+                from solver.polyhedral_cycle_symmetry import cycle_variants
+
+                # Later orbits can move during a staged formula. Preserve the
+                # core and each completed orbit when admitting alternative formulas.
+                guarded = {s for i, orbit in enumerate(orbits) if i not in targets
+                           for piece in orbit for s in g.pieces[piece]}
             for stage,index in enumerate(order):
                 if cancel and cancel():
                     raise InterruptedError()
@@ -1108,10 +1351,19 @@ def solve_tetrahedral(cube,cancel=None,progress=None):
                     pos=g.stickers[state[g.pieces[home][0]]].piece
                     destination[indexes[pos]]=indexes[home]
                 primitive,base=macros[index]
-                transports=Transports(work,orbit,base,cancel,both_directions=True)
+                if use_short_cycles:
+                    roots = cycle_variants(work, orbit, primitive, tuple(sorted(guarded)), cancel)
+                    transports = Transports(work, orbit, base, cancel, both_directions=True,
+                                            primitive=primitive, cycle_roots=roots)
+                    guarded.update(s for piece in orbit for s in g.pieces[piece])
+                else:
+                    transports=Transports(work,orbit,base,cancel,both_directions=True)
                 word=orbit_word(transports,orbit,destination,primitive,solution,
                                 alternatives=alternatives_for(orbit),
                                 search_budget=search_budget)
+                if use_short_cycles:
+                    word = costed_cycle_word(transports, orbit, destination, primitive,
+                                             word, solution, budget=.08)
                 for move in word:
                     work.apply_move(move)
                 solution.extend(word)

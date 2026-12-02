@@ -1,8 +1,4 @@
-"""Restore the ordinary Minx core, then Brilic's three sixty-piece orbits.
-
-Only shallow face turns are used for the core. Every extra-orbit primitive
-is checked on all 360 facets, so its conjugates preserve the restored core.
-"""
+"""Restore the ordinary Minx core, then Brilic's three sixty-piece orbits."""
 from functools import lru_cache
 import json
 from pathlib import Path
@@ -18,35 +14,69 @@ def _asset():
     return json.loads(zlib.decompress((Path(__file__).parent/'data/master_brilic_cycles.bin').read_bytes()))
 
 
+def checked_cycle(geometry, orbit, record, protected=None):
+    word = tuple(Move(*move) for move in record['word'])
+    base = tuple(record['base'])
+    if len(base) != 3 or len(set(base)) != 3 or not set(base) <= set(orbit):
+        raise ValueError('Invalid Brilic cycle base')
+    action = apply_word(geometry, word)
+    orbit_slots = {s for p in orbit for s in geometry.pieces[p]}
+    fixed = set(range(len(action))) - orbit_slots if protected is None else protected
+    changed = {s for s in orbit_slots if action[s] != s}
+    wanted = {s for p in base for s in geometry.pieces[p]}
+    if changed != wanted or any(action[s] != s for s in fixed):
+        raise ValueError('Brilic cycle changes a protected piece')
+    for a, b in zip(base, base[1:] + base[:1]):
+        if {action[s] for s in geometry.pieces[a]} != set(geometry.pieces[b]):
+            raise ValueError('Brilic cycle splits a piece')
+    if any(action[action[action[s]]] != s for s in orbit_slots):
+        raise ValueError('Brilic cycle has a residual twist')
+    return word, base
+
+
 def prepared_cycles(cube,targets):
     data=_asset()
     if data.get('version')!=1 or data.get('geometry')!=geometry_key(cube.geometry):
         raise ValueError('Master Brilic cycle data does not match its mechanism')
-    result={}
-    for index,orbit in targets.items():
-        record=data['cycles'][str(index)];word=tuple(Move(*m) for m in record['word']);base=tuple(record['base'])
-        if len(set(base))!=3 or not set(base)<=set(orbit):raise ValueError('Invalid Brilic cycle base')
-        action=apply_word(cube.geometry,word);g=cube.geometry
-        moved={p for p,slots in enumerate(g.pieces) if any(action[s]!=s for s in slots)}
-        if moved!=set(base):raise ValueError('Brilic cycle changes an outside piece')
-        for a,b in zip(base,base[1:]+base[:1]):
-            if {action[s] for s in g.pieces[a]}!=set(g.pieces[b]):raise ValueError('Brilic cycle splits a piece')
-        if any(action[action[action[s]]]!=s for s in range(len(g.stickers))):raise ValueError('Brilic cycle has a residual twist')
-        result[index]=word,base
-    return result
+    return {index: checked_cycle(cube.geometry, orbit, data['cycles'][str(index)])
+            for index, orbit in targets.items()}
 
 
-def solve_master_brilic(cube,cancel=None,progress=None):
+def prepared_plan(cube, targets):
+    cycles = prepared_cycles(cube, targets)
+    staged = _asset().get('staged')
+    if staged is None:
+        return [(i, *cycles[i], ()) for i in targets]
+    if sorted(staged['order']) != sorted(targets):
+        raise ValueError('Invalid Brilic solve order')
+    g = cube.geometry
+    pending = {s for orbit in targets.values() for p in orbit for s in g.pieces[p]}
+    fixed = set(range(len(g.stickers))) - pending
+    plan = []
+    for index in staged['order']:
+        record = staged['cycles'].get(str(index))
+        word, base = (checked_cycle(g, targets[index], record, fixed)
+                      if record else cycles[index])
+        roots = []
+        for extra in staged.get('alternates', {}).get(str(index), ()):
+            alternative, trip = checked_cycle(g, targets[index], extra, fixed)
+            if len(alternative) != len(word):
+                raise ValueError('Brilic route roots must have the same cost')
+            roots.append((trip, alternative))
+        plan.append((index, word, base, tuple(roots)))
+        fixed.update(s for p in targets[index] for s in g.pieces[p])
+    return plan
+
+
+def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
     from solver.expanded_polyhedra import validate_expanded
-    from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word
-    from solver.nxn_orbits import three_cycles
     if cancel and cancel():raise InterruptedError()
     validate_expanded(cube)
     if cube.is_solved():return ()
     work=cube.entered();g=work.geometry;orbits=piece_orbits(cube.puzzle_kind,cube.n)
     core_indices={i for i,o in enumerate(orbits) if len(o) in (20,30)}
     targets={i:o for i,o in enumerate(orbits) if i not in core_indices}
-    macros=prepared_cycles(work,targets)
+    plan=prepared_plan(work,targets)
     identify(work)
     core=PolyhedralPuzzle('megaminx',3)
     core_at={tuple(sorted(core.geometry.stickers[s].face for s in slots)):slots
@@ -56,11 +86,40 @@ def solve_master_brilic(cube,cancel=None,progress=None):
             slots=g.pieces[p];target=core_at[tuple(sorted(g.stickers[s].face for s in slots))]
             by_face={core.geometry.stickers[s].face:s for s in target}
             for s in slots:core.colors[by_face[g.stickers[s].face]]=work.colors[s]
-    solution=list(solve_minx(core,cancel,progress,optimize=False))
+    original = solve_minx(core,cancel,progress,optimize=False)
+    best = _finish_brilic(cube, plan, targets, core_indices, original, cancel, progress)
+    if refine is not None:
+        best = refine(best)
+    if original:
+        if progress:progress(-1,0)
+        try:
+            shorter = solve_minx(core, cancel, optimize_budget=1.2)
+            if len(shorter) < len(original):
+                candidate = _finish_brilic(cube, plan, targets, core_indices, shorter, cancel, None)
+                if refine is not None:
+                    candidate = refine(candidate)
+                if len(candidate) < len(best):
+                    best = candidate
+        except ValueError:
+            pass
+    if progress:progress(1,1)
+    return best
+
+
+def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress):
+    from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word
+    from solver.nxn_orbits import three_cycles
+
+    work = cube.entered()
+    g = work.geometry
+    orbits = piece_orbits(cube.puzzle_kind, cube.n)
+    solution = list(prefix)
     for move in solution:work.apply_move(move)
     if any(work.colors[s]!=g.stickers[s].face for i in core_indices for p in orbits[i] for s in g.pieces[p]):
         raise ValueError('Master Brilic shallow core replay failed')
-    for stage,(index,orbit) in enumerate(targets.items()):
+    future = {s for orbit in targets.values() for p in orbit for s in g.pieces[p]}
+    for stage,(index,primitive,base,alternates) in enumerate(plan):
+        orbit = targets[index]
         if cancel and cancel():raise InterruptedError()
         if progress:progress(stage,len(targets))
         state=identify(work,only=(index,));local={p:i for i,p in enumerate(orbit)}
@@ -68,12 +127,21 @@ def solve_master_brilic(cube,cancel=None,progress=None):
         for home in orbit:
             position=g.stickers[state[g.pieces[home][0]]].piece
             destination[local[position]]=local[home]
+        protected = tuple(s for s in range(len(g.stickers)) if s not in future)
+        future.difference_update(s for p in orbit for s in g.pieces[p])
         if not three_cycles(destination):continue
-        primitive,base=macros[index]
-        transports=Transports(work,orbit,base,cancel,both_directions=True)
+        roots = None
+        if alternates:
+            from itertools import chain
+            from solver.polyhedral_cycle_symmetry import rotated_cycles
+            rotations = (rotated_cycles(work, trip, formula, cancel)
+                         for trip, formula in ((base, primitive), *alternates))
+            roots = chain(alternates, chain.from_iterable(rotations))
+        transports=Transports(work,orbit,base,cancel,both_directions=True,primitive=primitive,
+                              cycle_roots=roots)
         word=orbit_word(transports,orbit,destination,primitive,solution,
                         alternatives=len(g.pieces[orbit[0]])==1,search_budget=.15)
-        word=color_orbit_word(work,transports,orbit,primitive,word,solution)
+        word=color_orbit_word(work,transports,orbit,primitive,word,solution,protected=protected)
         for move in word:work.apply_move(move)
         solution.extend(word)
     solution=simplify(solution,5)
@@ -82,5 +150,4 @@ def solve_master_brilic(cube,cancel=None,progress=None):
         if cancel and cancel():raise InterruptedError()
         replay.apply_move(move)
     if not replay.is_solved():raise ValueError('Master Brilic full replay failed')
-    if progress:progress(1,1)
     return solution

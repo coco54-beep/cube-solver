@@ -12,11 +12,13 @@
 import time
 from typing import Dict, List
 
+from cube.appearance import ROTATIONS, transform_frame
 from cube.cube4 import Cube4
 from cube.conversion import facelets_to_cubies
+from cube.coordinates import FACE_NORMALS, WHOLE_CUBE
 from cube.notation import parse_move_str, suffix_for_count
 from solver.result import SolveResult, SolveStage
-from solver.reduction.center_solver import solve_centers, solve_centers_variant
+from solver.reduction.center_solver import CenterSolveError, solve_centers, solve_centers_variant
 from solver.reduction.edge_pairing import pair_edges, edges_paired
 from solver.reduction.parity import apply_parity_fixes
 from solver.reduction.reduced_cube import build_reduced_facelets
@@ -129,6 +131,10 @@ def _find_center_solution_with_parity(
 # 中心解的内层切片奇偶不同，因此更多候选能更大概率命中"OLL 为偶"的解，
 # 直接省掉 ~15 步的 OLL parity 修复。
 _CENTER_SELECT_EXTRA = 10
+# Inner-turn pairing: wide beam is cheap per centre solution, so rank the centre
+# candidates with the greedy reducer first and only beam-search the best few.
+_PAIR_BEAM_WIDTH = 96
+_PAIR_CANDIDATE_LIMIT = 10
 
 # 尾段配棱 beam 参数（贪心只在最后几根易局部最优，仅对最终赢家启用一次）。
 _PAIR_TAIL_WIDTH = 8
@@ -139,13 +145,39 @@ _PAIR_TAIL_MATCHED = 7
 _SELECT_MARGIN = 2
 
 
-def _select_reduction(cube, cancel_event=None):
+def _final_moves(moves, inner_turns):
+    if inner_turns:
+        from solver.solver_n import _compress
+        return _compress(_expand_moves(moves), 4, inner_turns=True)
+    return _compress_moves(moves)
+
+
+def _rotated_center_routes(cube, cancel_event):
+    """Try the other two choices of opposite faces for the centre tables."""
+    by_normal = {normal: face for face, normal in FACE_NORMALS.items()}
+    for turn in ('x', 'z'):
+        rotate = WHOLE_CUBE[turn]
+        work = cube.clone()
+        work.apply_move(turn)
+        for piece in work.cubies.values():
+            piece.home = rotate(*piece.home)
+        to_original = {by_normal[rotate(*normal)]: face for face, normal in FACE_NORMALS.items()}
+        to_original.update({face.lower(): original.lower() for face, original in tuple(to_original.items())})
+        for seed in range(1, 4):
+            try:
+                moves = solve_centers_variant(work, seed, cancel_event=cancel_event)
+            except CenterSolveError:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise
+                break
+            yield [to_original[move[0]] + move[1:] for move in moves]
+
+
+def _select_reduction(cube, cancel_event=None, *, inner_turns=False):
     """在若干条等价最优中心解中，选「中心 + 配棱 + parity」最短的一条，并缓存结果。
 
-    决策完全基于确定性量（中心解 + 贪心配棱 + parity 修复，三者都可由固定算法
-    复现），不受 3x3 求解抖动影响；只有显著更优（>= _SELECT_MARGIN）才切换，
-    因此「中心+配棱+parity」这一段绝不劣于默认流水线。随后对赢家做一次配棱尾段
-    beam 精搜（同样只在确定性 reduction 更短时接受），最后才跑一次 reduced 3x3。
+    比较原配棱算法、尾段精搜和不同朝向的翼块交换。按降阶步数排序，
+    从最短候选开始求三阶收尾，找到一个有效的收尾就停止。
 
     OLL parity 在配棱阶段不变、且由「状态固有奇偶 ^ 中心解内层奇偶」决定，
     因此在展开每条中心解前就能低成本预判：OLL 为偶的解优先（无需 15 步 OLL
@@ -153,24 +185,28 @@ def _select_reduction(cube, cancel_event=None):
 
     返回 (center_moves, edge_moves, parity_moves_flat, solve3_moves)。
     """
-    def _reduce(center_moves, tail=False):
-        c2 = cube.clone()
-        c2.apply_moves(center_moves)
-        edge_moves = pair_edges(
-            c2, cancel_event=cancel_event,
-            tail_width=(_PAIR_TAIL_WIDTH if tail else 0),
-            tail_max_nodes=_PAIR_TAIL_NODES,
-            tail_matched=_PAIR_TAIL_MATCHED,
-        )
+    from solver.reduction.rotated_pairing import pairing_routes
+
+    def _finish_pairing(c2, center_moves, edge_moves):
         c3 = c2.clone()
         c3.apply_moves(edge_moves)
+        if not edges_paired(c3):
+            raise ValueError("棱块配对失败")
         parity_moves = apply_parity_fixes(c3, cancel_event=cancel_event)
         parity_flat = _expand_moves(parity_moves)
         c3.apply_moves(parity_flat)
-        red_score = len(_compress_moves(
-            list(center_moves) + list(edge_moves) + parity_flat
+        red_score = len(_final_moves(
+            list(center_moves) + list(edge_moves) + parity_flat, inner_turns
         ))
         return (red_score, center_moves, edge_moves, parity_flat, c3)
+
+    def _reduce(center_moves, tail=False):
+        c2 = cube.clone()
+        c2.apply_moves(center_moves)
+        edge_moves = pair_edges(c2, cancel_event=cancel_event,
+                                tail_width=_PAIR_TAIL_WIDTH if tail else 0,
+                                tail_max_nodes=_PAIR_TAIL_NODES, tail_matched=_PAIR_TAIL_MATCHED)
+        return _finish_pairing(c2, center_moves, edge_moves)
 
     base = _wing_perm_parity(cube)
     det_cm = solve_centers(cube, cancel_event=cancel_event)
@@ -178,8 +214,9 @@ def _select_reduction(cube, cancel_event=None):
         solve_centers_variant(cube, seed, cancel_event=cancel_event)
         for seed in range(1, _CENTER_SELECT_EXTRA + 1)
     ]
+    rotated_centres = list(_rotated_center_routes(cube, cancel_event)) if inner_turns else []
     # 若常规变体没覆盖 OLL 为偶，定向重滚一条（Phase A/B 均已 seeded，可跨越奇偶）。
-    if not any((base ^ _inner_parity(cm)) == 0 for cm in candidates):
+    if not any((base ^ _inner_parity(cm)) == 0 for cm in candidates + rotated_centres):
         cm = _find_center_solution_with_parity(
             cube, base, cancel_event=cancel_event,
             start=_CENTER_SELECT_EXTRA + 1,
@@ -193,8 +230,10 @@ def _select_reduction(cube, cancel_event=None):
     # 而不是退回任意一条。
     det = _reduce(det_cm)
     best = det
+    greedy = {tuple(det_cm): det[0]}
     for cm in candidates[1:]:
         cand = _reduce(cm)
+        greedy[tuple(cm)] = cand[0]
         if cand[0] < best[0]:
             best = cand
     if not (best[0] < det[0] - _SELECT_MARGIN):
@@ -206,16 +245,57 @@ def _select_reduction(cube, cancel_event=None):
         pool.append(_reduce(det[1], tail=True))
         if best is not det:
             pool.append(_reduce(best[1], tail=True))
-    chosen = min(pool, key=lambda r: r[0])
-    # 最后才跑一次 reduced 3x3（minimize=True：目标递减试探，输出更短且更稳定）。
-    res = solve_3x3(build_reduced_facelets(chosen[4]), minimize=True)
-    if not res.success:
-        raise ValueError("3x3 阶段失败")
-    solve3_moves = list(res.moves)
-    return chosen[1], chosen[2], chosen[3], solve3_moves
+    # The short commutators and rotated swaps can leave different parity.
+    # Keep both pairing paths available for each distinct centre solution.
+    original_centres = set(map(tuple, candidates))
+    sequences = list(dict.fromkeys(map(tuple, candidates + rotated_centres)))
+    if inner_turns:
+        # Rotated routes were not scored yet; rank them with the greedy reducer
+        # (cheap) and only beam-search the most promising centre solutions.
+        for sequence in sequences:
+            if sequence not in greedy:
+                try:
+                    greedy[sequence] = _reduce(list(sequence))[0]
+                except ValueError:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise
+        sequences = [sequence for sequence, _ in
+                     sorted(greedy.items(), key=lambda item: item[1])[:_PAIR_CANDIDATE_LIMIT]]
+    for sequence in sequences:
+        center_moves = list(sequence)
+        c2 = cube.clone()
+        c2.apply_moves(center_moves)
+        short_modes = (False,) if sequence in original_centres and not inner_turns else ()
+        if inner_turns:
+            short_modes += (True,)
+        for short in short_modes:
+            routes = pairing_routes(
+                c2, cancel_event, width=_PAIR_BEAM_WIDTH if inner_turns else 24,
+                short_exchanges=short, limit=4 if short else 1,
+            )
+            for edge_moves in routes:
+                try:
+                    pool.append(_finish_pairing(c2, center_moves, edge_moves))
+                except ValueError:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise
+
+    seen = set()
+    for _, cm, em, parity, reduced in sorted(pool, key=lambda route: route[0]):
+        if cancel_event is not None and cancel_event.is_set():
+            raise ValueError("3x3 stage cancelled")
+        facelets = build_reduced_facelets(reduced)
+        state = tuple(color for grid in facelets.values() for row in grid for color in row)
+        if state in seen:
+            continue
+        seen.add(state)
+        res = solve_3x3(facelets, minimize=True)
+        if res.success:
+            return cm, em, parity, list(res.moves)
+    raise ValueError("3x3 阶段失败")
 
 
-def solve_4x4(cube, cancel_event=None, progress_callback=None) -> SolveResult:
+def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=False) -> SolveResult:
     """求解一个 4x4 魔方（Cube4 实例），返回带分阶段的 SolveResult。
 
     支持 cancel_event（threading.Event，设置后中止求解并返回失败结果）与
@@ -236,13 +316,19 @@ def solve_4x4(cube, cancel_event=None, progress_callback=None) -> SolveResult:
             "elapsed_ms": int((time.perf_counter() - t0) * 1000),
         })
 
-    # 1+2+3. 中心还原 + 棱块配对 + parity + reduced 3x3：在若干条等价最优
-    # 中心解中按「完整解」择优。_select_reduction 返回已按完整长度选好的
-    # 中心/配棱/parity/3x3 动作，默认解必在候选中，故不劣于原流水线。
+    # 选择较短的降阶路线并求解剩余的三阶状态。
     try:
+        if inner_turns:
+            from solver.normal_shallow import solve_shallow
+            moves = solve_shallow(cube, cancel_event)
+            if moves is not None:
+                elapsed = int((time.perf_counter() - t0) * 1000)
+                return SolveResult(True, moves, 'solved', elapsed, len(moves), [])
         center_moves, edge_moves, parity_flat, solve3_moves = _select_reduction(
-            cube, cancel_event=cancel_event
+            cube, cancel_event=cancel_event, inner_turns=inner_turns
         )
+    except InterruptedError as exc:
+        return SolveResult(False, [], str(exc), int((time.perf_counter() - t0) * 1000), 0, [], 'cancelled')
     except Exception as exc:
         return SolveResult(False, [], str(exc),
                            int((time.perf_counter() - t0) * 1000), 0, stages)
@@ -272,10 +358,13 @@ def solve_4x4(cube, cancel_event=None, progress_callback=None) -> SolveResult:
 
     # 校验
     ok = work.is_solved()
+    if ok:
+        compact = _final_moves(all_moves, inner_turns)
+        replay = cube.clone()
+        _apply_moves(replay, compact)
+        all_moves = compact if replay.is_solved() else _expand_moves(all_moves)
     elapsed = int((time.perf_counter() - t0) * 1000)
     message = "solved" if ok else "求解结果未通过最终校验"
-    # 压缩相邻同面动作，缩短总步数（安全等价变换）。
-    all_moves = _compress_moves(all_moves)
     return SolveResult(ok, all_moves, message, elapsed, len(all_moves), stages)
 
 
@@ -302,23 +391,20 @@ def _rebuild_center_homes(cubies, color_to_face=None) -> None:
 
 
 def _face_color_map(facelets) -> dict:
-    """从 facelets 推导「颜色->面」映射，支持中心色整体换面。
-
-    仅当某面中心 2x2 四格颜色一致（中心未被宽层打乱）时，才以该颜色作为
-    该面基准色；否则跳过。最后用 DEFAULT_COLORS 补齐未推导的颜色，
-    因此宽层打乱（中心分散）会自动回退到标准配色。
-    """
+    """Use the standard scheme or a complete, legal rotation of all six faces."""
     from cube.colors import DEFAULT_COLORS
-    mapping = {}
-    for f, grid in facelets.items():
+    standard = {color: face for face, color in DEFAULT_COLORS.items()}
+    observed = {}
+    for face, grid in facelets.items():
         m = len(grid) // 2
         cells = {grid[m - 1][m - 1], grid[m - 1][m], grid[m][m - 1], grid[m][m]}
         if len(cells) == 1:
-            mapping[cells.pop()] = f
-    # 用 DEFAULT_COLORS（面->颜色）补齐未推导的颜色，回退标准配色
-    for f, c in DEFAULT_COLORS.items():
-        mapping.setdefault(c, f)
-    return mapping
+            observed[cells.pop()] = face
+    if observed.keys() == standard.keys():
+        if any(all(transform_frame(rotation, FACE_NORMALS[face]) == FACE_NORMALS[observed[color]]
+                   for color, face in standard.items()) for rotation in ROTATIONS):
+            return observed
+    return standard
 
 
 def _cube_from_facelets(facelets) -> Cube4:

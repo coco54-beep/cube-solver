@@ -80,44 +80,117 @@ def _restore_shape(cube,cancel,progress):
         try:return project_cube(state)
         except ValueError:return None
     virtual=ready(cube)
-    if virtual is not None:return (),cube.clone(),virtual
-    work=cube.clone();prefix=[]
-    # Use a valid recorded path only to reach the reduction boundary. Never
-    # return its complete inverse as a substitute for ordinary colour solving.
-    if cube.history and cube.frames==cube._history_snapshot:
+    if virtual is not None:return (),cube.clone(),virtual,None
+    from solver.search_resume import stage
+    resume_key=('mixup-fast-reduction-v2',cube.puzzle_kind,tuple(cube.frames))
+    phase,elapsed,*saved=stage(resume_key) or ('geometry',0.)
+    prefix=tuple(saved)
+    work=cube.clone()
+    for move in prefix:
+        if cancel and cancel():raise InterruptedError()
+        work.apply_move(move)
+    # 3x4x4 uses the same state-based shape search for both entry paths.
+    # Other Mixup models may use the recorded path to reach reduction.
+    if (cube.puzzle_kind != 'mixup_plus_344' and not saved and cube.history
+            and cube.frames == cube._history_snapshot):
+        inverse_prefix=[]
         try:
             for move in reversed(cube.history):
                 if cancel and cancel():raise InterruptedError()
-                inverse=move.inverse(8);work.apply_move(inverse);prefix.append(inverse)
+                inverse=move.inverse(8);work.apply_move(inverse);inverse_prefix.append(inverse)
                 virtual=ready(work)
-                if virtual is not None:return tuple(prefix),work,virtual
+                if virtual is not None:return tuple(inverse_prefix),work,virtual,None
         except ValueError:pass
-    from solver.mixup_reduction import (greedy_geometry,restore_layout,
-        restore_composite_layout,restore_plus_layout,ReductionLimit)
-    from solver.mixup_group import load_group,compact
-    from solver.search_resume import stage
-    resume_key=('mixup-reduction-v1',cube.puzzle_kind,tuple(cube.frames))
-    def retain(path,frames):stage(resume_key,tuple(path))
-    try:
-        prefix,work,_=greedy_geometry(cube,cancel,seconds=120.,checkpoint=retain)
-    except ReductionLimit as limit:
-        prefix=limit.path
         work=cube.clone()
-        for move in prefix:
-            if cancel and cancel():raise InterruptedError()
-            work.apply_move(move)
-    stage(resume_key,tuple(prefix))
+    from solver.mixup_reduction import (greedy_geometry,restore_layout,
+        restore_composite_layout,restore_plus_layout,ReductionLimit,geometry)
+    from solver.mixup_group import load_group,compact
+    alternate_shells = []
+    if cube.puzzle_kind == 'mixup_plus_344' and phase == 'geometry' and not elapsed:
+        bad = geometry(cube.puzzle_kind).state_features(work.frames).bad
+        # Deep deformations benefit from alternate repairs. An isolated strip
+        # can go straight to the bidirectional search.
+        if bad >= 1600 or bad == 1:
+            phase = 'shape344'
+    if phase == 'shape344':
+        from solver.mixup_344_shape import ShapeTableUnavailable, restore_adaptive
+        remaining = 42. - elapsed
+        flat = False
+        tables_available = True
+        if remaining > 0:
+            started = monotonic()
+
+            def retain_shape(path, _frames):
+                stage(resume_key, ('shape344', elapsed + monotonic() - started, *prefix, *path))
+
+            try:
+                original_prefix = prefix
+                path, work, flat = restore_adaptive(work, cancel, seconds=remaining,
+                                                    checkpoint=retain_shape, alternatives=alternate_shells)
+                alternate_shells = [(original_prefix + turns, shell) for turns, shell in alternate_shells]
+                prefix += path
+            except ShapeTableUnavailable:
+                tables_available = False
+            elapsed += monotonic() - started
+        phase = 'layout' if flat else 'regrip344' if tables_available else 'geometry'
+        stage(resume_key, (phase, elapsed, *prefix))
+    if phase == 'regrip344':
+        from solver.mixup_344_shape import ShapeTableUnavailable, restore_regripped
+
+        started = monotonic()
+        phase = 'geometry'
+        try:
+            reoriented, shell, flat = restore_regripped(cube, cancel)
+            if flat:
+                prefix, work, phase = reoriented, shell, 'layout'
+        except ShapeTableUnavailable:
+            pass
+        elapsed += monotonic() - started
+        stage(resume_key, (phase, elapsed, *prefix))
+    if phase=='geometry':
+        remaining=120.-elapsed
+        if remaining>0:
+            started=monotonic()
+
+            def retain(path,_frames):
+                stage(resume_key,('geometry',elapsed+monotonic()-started,*prefix,*path))
+
+            try:
+                path,work,_=greedy_geometry(work,cancel,seconds=remaining,checkpoint=retain)
+            except ReductionLimit as limit:
+                path=limit.path
+                work=work.clone()
+                for move in path:work.apply_move(move)
+                if tuple(work.frames)!=limit.frames:raise ValueError('mixup.replay_failed')
+            prefix+=tuple(path)
+        phase='layout'
+        stage(resume_key,(phase,0.,*prefix))
     virtual=ready(work)
-    if virtual is not None:return tuple(prefix),work,virtual
+    if virtual is not None:return prefix,work,virtual,None
     if progress:progress({'label':'mixup.restoring'})
     try:
-        try:layout,work,_=restore_composite_layout(work,cancel)
-        except ValueError:
-            if MIXUP_MODELS[cube.puzzle_kind][1]:layout,work,_=restore_plus_layout(work,cancel)
-            else:layout,work,_=restore_layout(work,cancel,seconds=60.)
-        prefix=prefix+layout
-        virtual=ready(work)
-        if virtual is not None:return compact(prefix),work,virtual
+        if phase=='layout':
+            try:layout,work,_=restore_composite_layout(work,cancel)
+            except ValueError:
+                if MIXUP_MODELS[cube.puzzle_kind][1]:
+                    try:layout,work,_=restore_plus_layout(work,cancel)
+                    except ValueError:
+                        if cube.puzzle_kind != 'mixup_plus_344':
+                            raise
+                        from solver.mixup_344_layout import recover_flat_layout
+
+                        layout,work,_=recover_flat_layout(work,cancel)
+                else:layout,work,_=restore_layout(work,cancel,seconds=60.)
+            prefix=prefix+layout
+            stage(resume_key,('pairing',0.,*prefix))
+            virtual=ready(work)
+            if virtual is not None:return compact(prefix),work,virtual,None
+        if cube.puzzle_kind=='mixup_plus_344':
+            paired,work,virtual,tail=_solve_344_pairing(work,cancel,progress)
+            result = compact(prefix + paired), work, virtual, tail
+            if alternate_shells:
+                return _compare_344_shells(cube, result, alternate_shells, cancel)
+            return result
         paired,work,virtual=load_group(cube.puzzle_kind).restore_colours(
             work,cancel,ready=project_cube,seconds=30.)
     except ValueError as error:
@@ -126,7 +199,7 @@ def _restore_shape(cube,cancel,progress):
         # Retain only steps already applied to this verified working clone.
         # Recovery must not restart from the original, more deformed state.
         raise ReductionLimit(work.frames,prefix) from None
-    return compact(prefix+paired),work,virtual
+    return compact(prefix+paired),work,virtual,None
 
 
 def translate_token(cube,token,order):
@@ -206,21 +279,144 @@ def solve_projected(cube,virtual,cancel=None,progress=None):
     return tuple(tail)
 
 
+def _solve_344_pairing(cube,cancel=None,progress=None):
+    """Compare legal pairing plans through the end of the 3x3 solve."""
+    from cube.mixup import MixupSliceMove
+    from solver.mixup_344_pairing import pairing_plans
+    from solver.mixup_group import compact,load_group
+
+    group = load_group(cube.puzzle_kind)
+    best = None
+    best_steps = float('inf')
+    failure = None
+    try:
+        paired, work, virtual = group.restore_colours(cube, cancel, ready=project_cube, seconds=30.)
+        tail = solve_projected(work, virtual, cancel, progress)
+        best = (paired, work, virtual, tail)
+        best_steps = len(compact(paired + tail))
+        if len(paired) < 128:
+            return best
+    except ValueError as error:
+        failure = error
+
+    def consider(prefix, reduced, projection):
+        nonlocal best, best_steps
+        if len(prefix) > best_steps:
+            return
+        finish = solve_projected(reduced, projection, cancel)
+        combined = compact(prefix + finish)
+        if len(combined) < best_steps and _replay_solves(cube, combined, cancel):
+            best_steps = len(combined)
+            best = (prefix, reduced, projection, finish)
+
+    for prefix in pairing_plans(cube, cancel):
+        if len(prefix) > best_steps:
+            continue
+        reduced = cube.clone()
+        try:
+            for move in prefix:
+                if cancel and cancel():
+                    raise InterruptedError()
+                reduced.apply_move(move)
+            consider(prefix, reduced, project_cube(reduced))
+        except ValueError:
+            continue
+
+    # A whole half-turn leaves the rectangular seams in the same places.
+    # It changes which strips are handled first by the pairing table.
+    rotations = tuple(MixupSliceMove(axis, 0, 4, tuple(range(len(group.model.cuts[axis]) + 1)))
+                      for axis in (0, 1))
+    alternatives = ((None, 0), (None, 8), (rotations[0], None), (rotations[1], None))
+    for rotation, weight in alternatives:
+        if cancel and cancel():
+            raise InterruptedError()
+        setup = (rotation,) if rotation is not None else ()
+        try:
+            source = cube.clone().apply_moves(setup) if setup else cube
+            path, reduced, projection = group.restore_colours(
+                source, cancel, ready=project_cube, seconds=.25, node_limit=1500,
+                mismatch_weight=weight, retry=False)
+            consider(compact(setup + path), reduced, projection)
+        except ValueError:
+            continue
+    if best is None:
+        raise failure
+    return best
+
+
+def _replay_solves(cube, moves, cancel):
+    replay = cube.clone()
+    try:
+        for move in moves:
+            if cancel and cancel():
+                raise InterruptedError()
+            replay.apply_move(move)
+    except ValueError:
+        return False
+    return replay.is_solved()
+
+
+def _compare_344_shells(cube, best, alternate_shells, cancel):
+    from solver.mixup_344_pairing import pairing_plans
+    from solver.mixup_group import compact
+    from solver.mixup_reduction import geometry
+
+    best_length = len(compact(best[0] + best[3]))
+    candidates = []
+    for prefix, shell in alternate_shells:
+        if len(prefix) >= best_length:
+            continue
+        for word in pairing_plans(shell, cancel, seconds=.75):
+            # Pairing plans describe changes between standard flat partitions.
+            # Their full projection and colour finish are checked below.
+            moves = compact(prefix + word)
+            if len(moves) < best_length:
+                candidates.append((len(moves), moves, shell, word))
+
+    checked = set()
+    model = geometry(cube.puzzle_kind)
+    for _, prefix, shell, word in sorted(candidates, key=lambda candidate: candidate[0])[:6]:
+        if prefix in checked or len(prefix) >= best_length:
+            continue
+        checked.add(prefix)
+        reduced = shell.clone()
+        try:
+            frames = reduced.frames
+            features = model.state_features(frames)
+            for move in word:
+                if cancel and cancel():
+                    raise InterruptedError()
+                trial = model.apply(frames, features, move)
+                if trial is None:
+                    raise ValueError('mixup.replay_failed')
+                frames, features = trial
+            reduced.colors = frames
+            projection = project_cube(reduced)
+            tail = solve_projected(reduced, projection, cancel)
+        except ValueError:
+            continue
+        combined = compact(prefix + tail)
+        if len(combined) < best_length and _replay_solves(cube, combined, cancel):
+            best = prefix, reduced, projection, tail
+            best_length = len(combined)
+    return best
+
+
 def _complete_result(cube,prefix,cancel,progress,started,resume_key):
     from solver.mixup_complete import solve_complete
-    from solver.mixup_group import compact
+    from solver.mixup_group import compact, shorten_shape_word
     from solver.search_resume import stage
     work=cube.clone()
     for move in prefix:
         if cancel and cancel():raise InterruptedError()
         work.apply_move(move)
     try:
-        moves=compact(tuple(prefix)+tuple(solve_complete(work,cancel,progress)))
-        replay=cube.clone()
-        for move in moves:
-            if cancel and cancel():raise InterruptedError()
-            replay.apply_move(move)
-        if not replay.is_solved():raise ValueError('mixup.replay_failed')
+        baseline=compact(tuple(prefix)+tuple(solve_complete(work,cancel,progress)))
+        moves=shorten_shape_word(cube,baseline,cancel,seconds=1.5)
+        if not _replay_solves(cube,moves,cancel):
+            if moves==baseline or not _replay_solves(cube,baseline,cancel):
+                raise ValueError('mixup.replay_failed')
+            moves=baseline
     except (InterruptedError,TimeoutError):raise
     except Exception:
         stage(resume_key,remove=True);raise
@@ -233,10 +429,11 @@ def solve_mixup(cube,cancel=None,progress=None):
     started=monotonic()
     from solver.search_resume import stage
     resume_key=('mixup-reduction-v1',cube.puzzle_kind,tuple(cube.frames))
+    reduction_key=('mixup-fast-reduction-v2',cube.puzzle_kind,tuple(cube.frames))
     saved=stage(resume_key)
     if saved is not None:return _complete_result(cube,saved,cancel,progress,started,resume_key)
     if progress:progress({'label':'mixup.restoring'})
-    try:prefix,work,virtual=_restore_shape(cube,cancel,progress)
+    try:prefix,work,virtual,tail=_restore_shape(cube,cancel,progress)
     except ValueError as error:
         if str(error) not in ('mixup.shape_limit','rigid.search_limit'):raise
         from solver.mixup_reduction import ReductionLimit
@@ -247,6 +444,7 @@ def solve_mixup(cube,cancel=None,progress=None):
             work.apply_move(move)
         if isinstance(error,ReductionLimit) and tuple(work.frames)!=error.frames:
             raise ValueError('mixup.replay_failed')
+        stage(reduction_key,remove=True)
         if len(prefix)<=20000:stage(resume_key,prefix)
         return _complete_result(cube,prefix,cancel,progress,started,resume_key)
     from solver.mixup_group import erase_coloured_loops
@@ -256,17 +454,27 @@ def solve_mixup(cube,cancel=None,progress=None):
         for move in shorter:
             if cancel and cancel():raise InterruptedError()
             work.apply_move(move)
-        virtual=project_cube(work);prefix=shorter
+        virtual=project_cube(work);prefix=shorter;tail=None
     n=virtual.n
-    tail=solve_projected(work,virtual,cancel,progress)
-    from solver.mixup_group import compact
+    if tail is None:tail=solve_projected(work,virtual,cancel,progress)
+    from solver.mixup_group import compact, shorten_shape_word
     moves=compact(tuple(prefix)+tuple(tail))
-    replay=cube.clone()
-    for move in moves:
-        if cancel and cancel():raise InterruptedError()
-        replay.apply_move(move)
-    if not replay.is_solved():raise ValueError('mixup.replay_failed')
+    short_prefix=shorten_shape_word(cube,prefix,cancel,seconds=1.)
+    short_tail=shorten_shape_word(work,tail,cancel)
+    candidate=short_prefix+short_tail
+    if len(candidate)<len(moves) and _replay_solves(cube,candidate,cancel):
+        moves,prefix,tail=candidate,short_prefix,short_tail
+    elif not _replay_solves(cube,moves,cancel):
+        raise ValueError('mixup.replay_failed')
+    if cube.puzzle_kind == 'mixup_plus_344':
+        from solver.mixup_shortcuts import shorten_stages
+
+        short_prefix, short_tail = shorten_stages(cube, (prefix, tail), cancel)
+        candidate = short_prefix + short_tail
+        if len(candidate) < len(moves) and _replay_solves(cube, candidate, cancel):
+            moves, prefix, tail = candidate, short_prefix, short_tail
     stages=[SolveStage('mixup_shape','mixup.restoring',list(prefix)),
             SolveStage('mixup_core'+str(n),'mixup.core'+str(n),list(tail))]
     stage(resume_key,remove=True)
+    stage(reduction_key,remove=True)
     return SolveResult(True,list(moves),'',int((monotonic()-started)*1000),len(moves),stages)

@@ -1,6 +1,6 @@
 """Render attached coloured panels on moving rigid solids."""
 import math
-from cube.polyhedral import add,scale,cross,dot,unit,mean,rotate,Move
+from cube.polyhedral import add,scale,cross,dot,unit,mean,rotate,Move,turn_degrees
 from renderer.square1_view import Square1View
 from renderer.polyhedral_view import PolyhedralView,PolyhedralTwistView
 from renderer.entry_style import surface_panel
@@ -50,9 +50,9 @@ class ArticulatedView(Square1View):
         if self._move is None:return points,normal
         layers=getattr(self._move,'layers',()) or (self._move.layer,)
         if not any(start in self.cube.geometry.layers[self._move.axis][i] for i in layers):return points,normal
-        period=self.cube.geometry.spec.turn_order;amount=self._move.amount%period
-        if amount>period/2:amount-=period
-        axis=self.cube.geometry.spec.axes[self._move.axis];angle=math.tau*amount/period*self._fraction
+        spec=self.cube.geometry.spec
+        axis=spec.axes[self._move.axis]
+        angle=math.radians(turn_degrees(self._move,spec.turn_order))*self._fraction
         return tuple(rotate(p,axis,angle) for p in points),rotate(normal,axis,angle)
 
     def animate_move(self,move,on_done=None,duration=.3):

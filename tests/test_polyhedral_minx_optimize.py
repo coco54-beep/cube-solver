@@ -36,3 +36,75 @@ def test_optimizer_never_lengthens():
         optimized = solve_minx(cube, optimize=True, optimize_budget=budget)
         assert _solved(cube, optimized)
         assert len(optimized) <= len(base)
+
+
+def test_megaminx_rotated_and_inverse_routes_replay_on_the_entered_state():
+    from math import inf
+    from solver.megaminx_routes import _byte_chain, _routes, _shortest
+    from solver.polyhedral import identify
+
+    cube = PolyhedralPuzzle("megaminx", 3)
+    scramble(cube, 100, seed=73)
+    cube = cube.entered()
+    state = identify(cube)
+    frames = _routes(cube.geometry)
+    assert len(frames) == 60
+    for frame in frames:
+        for reverse in (False, True):
+            word = _shortest(state, [(frame, reverse)], _byte_chain(), inf, None)
+            assert _solved(cube, word)
+
+
+@pytest.mark.parametrize("frame_index,reverse", [(0, False), (11, True)])
+@pytest.mark.parametrize("commuting,preview", [(False, False), (True, False), (True, True)])
+def test_megaminx_alternative_stage_words_shorten_the_same_route(frame_index, reverse, commuting, preview):
+    from math import inf
+
+    from solver.megaminx_routes import (_alternative_chain, _beam_sift, _byte_chain,
+                                        _native_word, _orient, _routes, _shortest)
+    from solver.polyhedral import identify
+
+    cube = PolyhedralPuzzle("megaminx", 3)
+    scramble(cube, 100, seed=73)
+    cube = cube.entered()
+    state = identify(cube)
+    frame = _routes(cube.geometry)[frame_index]
+    original = _shortest(state, [(frame, reverse)], _byte_chain(), inf, None)
+    encoded = _beam_sift(_orient(state, frame, reverse), _alternative_chain(commuting),
+                         12, 5, inf, None, commuting=commuting, preview=preview)
+    candidate = _native_word(encoded, frame, reverse)
+    assert len(candidate) < len(original)
+    assert _solved(cube, candidate)
+
+
+def test_megaminx_commuting_turns_preserve_the_full_permutation():
+    from solver.megaminx_routes import _commuting_faces, _decode_turns, _join_commuting
+    from solver.polyhedral import apply_word
+
+    cube = PolyhedralPuzzle("megaminx", 3)
+    distant = next(face for face in range(1, 12) if _commuting_faces()[0] & (1 << face))
+    touching = next(face for face in range(1, 12) if not _commuting_faces()[0] & (1 << face))
+    far_word = bytes((1, 5 * distant + 1, 4))
+    near_word = bytes((1, 5 * touching + 1, 4))
+    shortened = _join_commuting(b"", far_word)
+    assert len(shortened) == 1
+    assert _join_commuting(b"", near_word) == near_word
+    assert apply_word(cube.geometry, _decode_turns(shortened)) == apply_word(cube.geometry, _decode_turns(far_word))
+
+
+@pytest.mark.parametrize('seed', (7004, 7009, 7011))
+def test_fixed_tail_shortens_the_previous_over_102_cases(seed, monkeypatch):
+    from solver import megaminx_routes
+    from solver.polyhedral import scramble_length
+
+    cube = PolyhedralPuzzle('megaminx', 3)
+    scramble(cube, scramble_length(cube), seed=seed)
+    cube = cube.entered()
+    before = solve_minx(cube, optimize=False)
+    assert len(before) > 102
+    # Clock movement cannot exhaust the fixed route pool.
+    ticks = iter(range(0, 10**9, 1000))
+    monkeypatch.setattr(megaminx_routes, 'monotonic', lambda: next(ticks))
+    after = megaminx_routes.finish_tail(cube, before)
+    assert len(after) <= 102
+    assert _solved(cube, after)

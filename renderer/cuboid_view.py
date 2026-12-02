@@ -1,7 +1,7 @@
 """Solid cuboid bricks, including black cut faces exposed by shape changes."""
 import math
 from cube.cuboid import layout,transform
-from cube.polyhedral import CUBE,add,scale,cross,dot,mean,rotate
+from cube.polyhedral import CUBE,add,scale,cross,dot,mean,rotate,turn_degrees
 from renderer.square1_view import Square1View
 from renderer.polyhedral_view import PolyhedralView,PolyhedralTwistView
 from renderer.entry_style import surface_panel
@@ -40,9 +40,9 @@ class CuboidView(TutorialMarkersMixin,Square1View):
   return hit if hit is not None and hit[0]>=0 else None
  def _motion(self,points,normal,slot,layer,start,width):
   if self._move is None or start not in self.cube.geometry.layers[self._move.axis][self._move.layer]:return points,normal
-  amount=self._move.amount%4
-  if amount>2:amount-=4
-  axis=self.cube.geometry.spec.axes[self._move.axis];angle=amount*math.pi/2*self._fraction
+  spec=self.cube.geometry.spec
+  axis=spec.axes[self._move.axis]
+  angle=math.radians(turn_degrees(self._move,spec.turn_order))*self._fraction
   return tuple(rotate(p,axis,angle) for p in points),rotate(normal,axis,angle)
  def animate_move(self,move,on_done=None,duration=.3):
   if not self.cube.can_apply(move):return False

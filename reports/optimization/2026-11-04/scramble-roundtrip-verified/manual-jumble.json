@@ -1,0 +1,218 @@
+[
+  {
+    "kind": "helicopter",
+    "seed": 0,
+    "regular_turns": 20,
+    "extra_word": [
+      [
+        1,
+        0,
+        70.52877936550931
+      ],
+      [
+        6,
+        0,
+        70.52877936550931
+      ],
+      [
+        0,
+        0,
+        180
+      ],
+      [
+        6,
+        0,
+        -70.52877936550931
+      ],
+      [
+        1,
+        0,
+        -70.52877936550931
+      ]
+    ],
+    "success": false,
+    "replayed_to_solved": false,
+    "message": "A piece has an impossible color combination or position",
+    "seconds": 0.155
+  },
+  {
+    "kind": "helicopter",
+    "seed": 1,
+    "regular_turns": 20,
+    "extra_word": [
+      [
+        1,
+        0,
+        70.52877936550931
+      ],
+      [
+        6,
+        0,
+        70.52877936550931
+      ],
+      [
+        0,
+        0,
+        180
+      ],
+      [
+        6,
+        0,
+        -70.52877936550931
+      ],
+      [
+        1,
+        0,
+        -70.52877936550931
+      ]
+    ],
+    "success": false,
+    "replayed_to_solved": false,
+    "message": "Helicopter state requires jumbling or violates turn constraints",
+    "seconds": 0.003
+  },
+  {
+    "kind": "helicopter",
+    "seed": 2,
+    "regular_turns": 20,
+    "extra_word": [
+      [
+        1,
+        0,
+        70.52877936550931
+      ],
+      [
+        6,
+        0,
+        70.52877936550931
+      ],
+      [
+        0,
+        0,
+        180
+      ],
+      [
+        6,
+        0,
+        -70.52877936550931
+      ],
+      [
+        1,
+        0,
+        -70.52877936550931
+      ]
+    ],
+    "success": false,
+    "replayed_to_solved": false,
+    "message": "A piece has an impossible color combination or position",
+    "seconds": 0.001
+  },
+  {
+    "kind": "clover",
+    "seed": 0,
+    "regular_turns": 20,
+    "extra_word": [
+      [
+        1,
+        0,
+        70.52877936550931
+      ],
+      [
+        6,
+        0,
+        70.52877936550931
+      ],
+      [
+        0,
+        0,
+        180
+      ],
+      [
+        6,
+        0,
+        -70.52877936550931
+      ],
+      [
+        1,
+        0,
+        -70.52877936550931
+      ]
+    ],
+    "success": false,
+    "replayed_to_solved": false,
+    "message": "A piece has an impossible color combination or position",
+    "seconds": 0.105
+  },
+  {
+    "kind": "clover",
+    "seed": 1,
+    "regular_turns": 20,
+    "extra_word": [
+      [
+        1,
+        0,
+        70.52877936550931
+      ],
+      [
+        6,
+        0,
+        70.52877936550931
+      ],
+      [
+        0,
+        0,
+        180
+      ],
+      [
+        6,
+        0,
+        -70.52877936550931
+      ],
+      [
+        1,
+        0,
+        -70.52877936550931
+      ]
+    ],
+    "success": false,
+    "replayed_to_solved": false,
+    "message": "The entered puzzle is not a legal state",
+    "seconds": 0.229
+  },
+  {
+    "kind": "clover",
+    "seed": 2,
+    "regular_turns": 20,
+    "extra_word": [
+      [
+        1,
+        0,
+        70.52877936550931
+      ],
+      [
+        6,
+        0,
+        70.52877936550931
+      ],
+      [
+        0,
+        0,
+        180
+      ],
+      [
+        6,
+        0,
+        -70.52877936550931
+      ],
+      [
+        1,
+        0,
+        -70.52877936550931
+      ]
+    ],
+    "success": false,
+    "replayed_to_solved": false,
+    "message": "A piece has an impossible color combination or position",
+    "seconds": 0.02
+  }
+]

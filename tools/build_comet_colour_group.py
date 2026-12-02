@@ -38,8 +38,12 @@ def run():
                 raise ValueError('Comet word/action mismatch')
             verified+=1
     data=dict(version=1,geometry=geometry_key(g),source=source_key(),base=base,order=str(group.order()),
-              macros=[[(m.axis,m.layer,m.amount) for m in word] for action,word in generators()],
+              macros=[[[m.axis,m.layer,m.amount] for m in word] for action,word in generators()],
               verified_transversals=verified,transversals=records)
+    if PHYSICAL:
+        from tools.optimize_lanlan_comet import optimize
+        changed, cycles, flips = optimize(data)
+        print('Short edge formulas', changed, cycles, flips, flush=True)
     target=Path('solver/data/lanlan_comet_colour_group.bin' if PHYSICAL else 'solver/data/crazy_comet_colour_group.bin')
     target.write_bytes(zlib.compress(json.dumps(data,separators=(',',':')).encode(),9))
     print('SAVED',target,target.stat().st_size,verified,'seconds',round(monotonic()-start,2),flush=True)

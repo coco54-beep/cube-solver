@@ -34,6 +34,22 @@ def frame_key(f):return tuple(round(v,8) for row in f for v in row)
 def turn_frame(axis,angle):return tuple(rotate(v,axis,angle) for v in IDENTITY_FRAME)
 
 
+@lru_cache(maxsize=8192)
+def _panel_signature(kind, home, frame):
+    return tuple((color, tuple(sorted(key(transform_frame(frame, point)) for point in points)))
+                 for points, color in solids(kind)[home].faces if color >= 0)
+
+
+@lru_cache(maxsize=4)
+def _uniform_signatures(kind):
+    homes = range(len(solids(kind)))
+    family = 'mixup' if kind in MIXUP_MODELS else kind
+    frames = poses(family)
+    return frozenset(tuple(sorted(panel for home in homes
+                                  for panel in _panel_signature(kind, home, frames[pose])))
+                     for pose in proper_poses(family))
+
+
 @lru_cache(maxsize=3)
 def poses(family):
     found={frame_key(IDENTITY_FRAME):IDENTITY_FRAME}
@@ -305,12 +321,9 @@ class ArticulatedCube:
                 if color<0:continue
                 normal=transform_frame(self.orientations[pose],CUBE[color])
                 if not any(dot(normal,n)>1-EPS for n in CUBE):return False
-        def signature(frame_ids):
-            return tuple(sorted((color,tuple(sorted(key(transform_frame(self.orientations[pose],p)) for p in points)))
-                                for solid,pose in zip(self.solids,frame_ids) for points,color in solid.faces if color>=0))
-        actual=signature(self.frames)
-        proper={frame_key(f) for f in ROTATIONS}
-        return any(actual==signature((i,)*len(self.solids)) for i,frame in enumerate(self.orientations) if frame_key(frame) in proper)
+        actual = tuple(sorted(panel for home, pose in enumerate(self.frames)
+                              for panel in _panel_signature(self.puzzle_kind, home, self.orientations[pose])))
+        return actual in _uniform_signatures(self.puzzle_kind)
     def pose_allowed(self,home,pose):
         return not (self.family=='mixup' and self.solids[home].role=='corner') or pose in proper_poses(self.family)
     def record_pose(self,home,pose,recorded):

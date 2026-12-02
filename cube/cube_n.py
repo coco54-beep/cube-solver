@@ -1,7 +1,7 @@
 """Variable order cube, using the same coordinates and moves as orders 2–5."""
 from cube.cubie_model import BaseCube, build_solved_cube
 from cube.colors import DEFAULT_COLORS
-from cube.coordinates import FACE_AXIS_SIGN, TURNS, layer_values
+from cube.coordinates import FACE_AXIS_SIGN, TURNS, coord_values, layer_values
 
 MIN_N = 4
 MAX_N = 17
@@ -21,6 +21,19 @@ class CubeN(BaseCube):
     def clone(self):
         return type(self)({p: c.clone() for p, c in self.cubies.items()}, self.n)
 
+    def apply_move(self, move_str):
+        if not move_str.startswith('@B'):
+            return super().apply_move(move_str)
+
+        from cube.ghost import custom_move
+        _, (axis, layers), angle = custom_move(move_str)
+        inner = coord_values(self.n)[1:-1]
+        if any(layer == 0 or layer not in inner for layer in layers):
+            raise ValueError(f'Invalid inner-layer move: {move_str!r}')
+        face = ('LDB' if angle > 0 else 'RUF')[axis]
+        for _ in range(int(abs(angle) / 90)):
+            self._turn_layers(axis, layers, TURNS[face])
+
     def _apply_single_quarter(self, label, layers):
         """Turn the affected cubies in place on higher-order cubes.
 
@@ -32,12 +45,14 @@ class CubeN(BaseCube):
         """
         if label in ("x", "y", "z"):
             return super()._apply_single_quarter(label, layers)
-        n_axis, _ = FACE_AXIS_SIGN[label]
-        rot = TURNS[label]
-        layer_set = set(layer_values(self.n, label, layers=layers))
+        axis, _ = FACE_AXIS_SIGN[label]
+        self._turn_layers(axis, layer_values(self.n, label, layers=layers), TURNS[label])
+
+    def _turn_layers(self, axis, layers, rot):
+        layer_set = set(layers)
         cubies = list(self.cubies.values())
         for c in cubies:
-            if c.pos[n_axis] not in layer_set:
+            if c.pos[axis] not in layer_set:
                 continue
             c.pos = rot(*c.pos)
             c.stickers = {rot(*d): color for d, color in c.stickers.items()}

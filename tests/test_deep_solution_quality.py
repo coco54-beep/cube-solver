@@ -3,10 +3,10 @@ import random
 
 import pytest
 
-from cube.polyhedral import PolyhedralPuzzle
+from cube.polyhedral import Move, PolyhedralPuzzle, dot
 from demo.expanded_support import scramble
-from solver.polyhedral import solve_polyhedral
-from solver.solution_loops import _state_bridges,shorten_polyhedral_word
+from solver.polyhedral import apply_word, solve_polyhedral
+from solver.solution_loops import _commute_reduce, _state_bridges, shorten_polyhedral_word
 
 
 @pytest.mark.parametrize('kind,n',[
@@ -31,6 +31,118 @@ def test_bridge_deadline_and_cancellation():
     word=tuple(cube.moves())*20
     assert _state_bridges(cube,word,budget=0)==word
     with pytest.raises(InterruptedError):_state_bridges(cube,word,lambda:True)
+
+
+def test_commuting_opposite_face_turns_cancel_through_each_other():
+    cube = PolyhedralPuzzle('megaminx', 3)
+    axes = cube.geometry.spec.axes
+    opposite = next(i for i, axis in enumerate(axes) if dot(axes[0], axis) < -.999)
+    a, b = Move(0, 0, 1), Move(opposite, 0, 1)
+    word = (a, b, a.inverse(5), b.inverse(5)) * 2
+    assert _commute_reduce(cube, word) == ()
+
+
+def test_bridge_uses_cheapest_suffix_instead_of_farthest_reachable_state():
+    cube = PolyhedralPuzzle('pyraminx', 3)
+    word = (Move(3, 1, 2), Move(3, 1, 1), Move(2, 0, 2),
+            Move(3, 1, 2), Move(0, 1, 1), Move(2, 0, 1))
+    reduced = _state_bridges(cube, word, budget=2)
+    assert len(reduced) == 2
+    assert apply_word(cube.geometry, reduced) == apply_word(cube.geometry, word)
+
+
+def test_rotated_cycle_can_use_formula_without_setup_turns():
+    from solver.master_brilic import prepared_cycles
+    from solver.polyhedral import piece_orbits
+    from solver.polyhedral_cycle_symmetry import rotated_cycles
+    from solver.polyhedral_reduction import Transports
+
+    cube = PolyhedralPuzzle('master_brilic', 3)
+    index, orbit = next((i, orbit) for i, orbit in enumerate(piece_orbits(cube.puzzle_kind, 3))
+                        if len(orbit) == 60)
+    primitive, base = prepared_cycles(cube, {index: orbit})[index]
+    target, rotated = next(pair for pair in rotated_cycles(cube, base, primitive)
+                           if set(pair[0]) != set(base))
+    original = Transports(cube, orbit, base, both_directions=True)
+    multiple = Transports(cube, orbit, base, both_directions=True, primitive=primitive)
+    old_word = original.conjugate(target, primitive, simplify_result=False)
+    new_word = multiple.conjugate(target, primitive, simplify_result=False)
+    assert len(new_word) == len(rotated) < len(old_word)
+    geometry = cube.geometry
+    permutation = apply_word(geometry, new_word)
+    expected = set(target)
+    assert {geometry.stickers[s].piece for s, t in enumerate(permutation) if s != t} == expected
+    for source, destination in zip(target, target[1:] + target[:1]):
+        assert {permutation[s] for s in geometry.pieces[source]} == set(geometry.pieces[destination])
+
+
+def test_brilic_short_stages_preserve_the_already_restored_orbits():
+    from solver.master_brilic import prepared_plan
+    from solver.polyhedral import piece_orbits
+
+    cube = PolyhedralPuzzle('master_brilic', 3)
+    geometry = cube.geometry
+    targets = {i: orbit for i, orbit in enumerate(piece_orbits('master_brilic', 3))
+               if len(orbit) == 60}
+    stages = prepared_plan(cube, targets)
+    assert [(index, len(word)) for index, word, _, _ in stages] == [(1, 16), (0, 8), (3, 8)]
+    future = {s for orbit in targets.values() for piece in orbit for s in geometry.pieces[piece]}
+    fixed = set(range(len(geometry.stickers))) - future
+    for index, word, base, variants in stages:
+        for trip, formula in ((base, word), *variants):
+            action = apply_word(geometry, formula)
+            assert all(action[s] == s for s in fixed)
+            for source, destination in zip(trip, trip[1:] + trip[:1]):
+                assert {action[s] for s in geometry.pieces[source]} == set(geometry.pieces[destination])
+        fixed.update(s for piece in targets[index] for s in geometry.pieces[piece])
+
+
+def test_visible_centre_exchange_needs_fewer_cycles_than_hidden_labels():
+    from solver.centre_assignments import centre_assignments
+    from solver.nxn_orbits import parity, three_cycles
+
+    goal = (0, 0, 1, 1, 2, 2)
+    labelled = (0, 2, 3, 4, 5, 1)
+    entered = tuple(goal[target] for target in labelled)
+    candidates = tuple(centre_assignments(goal, labelled))
+    assert len(three_cycles(labelled)) == 2
+    assert candidates and min(len(three_cycles(candidate)) for candidate in candidates) == 1
+    for candidate in candidates:
+        assert sorted(candidate) == list(range(len(goal)))
+        assert not parity(candidate)
+        assert tuple(goal[target] for target in candidate) == entered
+
+
+@pytest.mark.parametrize('permutation', [
+    (1, 2, 3, 4, 0, 6, 7, 5),  # Odd cycles can split into three shorter odd cycles.
+    (1, 2, 3, 0, 5, 6, 7, 4),  # Two even cycles can be joined at an odd interval.
+])
+def test_cheaper_pivot_candidates_match_minimum_cycle_count(permutation):
+    from solver.nxn_orbits import three_cycles
+    from solver.polyhedral_reduction import _cycle_splits, _oriented_triples
+
+    triples = _oriented_triples(len(permutation))
+    count = len(three_cycles(permutation))
+    for (a, b, c), eligible in zip(triples, _cycle_splits(permutation, triples)):
+        child = list(permutation)
+        child[a], child[b], child[c] = child[c], child[a], child[b]
+        assert bool(eligible) == (len(three_cycles(child)) == count - 1)
+
+
+@pytest.mark.parametrize('kind,seed,limit', [('master_pentultimate', 9012, 1500),
+                                           ('starminx_i', 20261201, 1060)])
+def test_long_puzzles_use_shorter_complete_words(kind, seed, limit):
+    from cube.polyhedral_scramble import scramble as randomize, scramble_length
+
+    cube = PolyhedralPuzzle(kind, 3)
+    randomize(cube, scramble_length(cube), seed)
+    entered = cube.entered()
+    assert not entered.scramble_history
+    word = solve_polyhedral(entered)
+    assert len(word) < limit
+    for move in word:
+        entered.apply_move(move)
+    assert entered.is_solved()
 
 
 @pytest.mark.parametrize('kind,n',[

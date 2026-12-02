@@ -13,6 +13,9 @@ import zlib
 from cube.polyhedral import solved_colors
 
 _CHAINS=OrderedDict()
+_CHAIN_TRIALS = ((12, 4), (16, 12), (24, 24), (20, 45))
+_PROFESSOR_TRIALS = ((32, 4), (48, 12), (72, 24), (80, 45), (96, 80), (96, 0))
+_PROFESSOR_FALLBACK_NODES = 50000
 
 
 @lru_cache(maxsize=6)
@@ -76,6 +79,126 @@ def prepared_chain(cube):
     return SimpleNamespace(trans=trans,base=tuple(base))
 
 
+def _shorter_chain_word(chain, base, start, goal, order, fallback, cancel, *, trials=_CHAIN_TRIALS):
+    """Compare bounded colour assignments by the complete move word."""
+    from solver.polyhedral import simplify
+
+    best = fallback
+    def consider(factors):
+        nonlocal best
+        candidate = simplify((move for factor in factors
+                              for move in factor.inverse().flatten(order, cancel)), order)
+        if best is None or len(candidate) < len(best):
+            best = candidate
+
+    for width, penalty in trials:
+        states = [(0, start, ())]
+        for slot in base:
+            if cancel and cancel():
+                raise InterruptedError()
+            children = {}
+            for cost, state, factors in states:
+                if state == goal:
+                    consider(factors)
+                    continue
+                for beta, (permutation, word) in chain.trans[slot].items():
+                    if state[beta] != goal[slot]:
+                        continue
+                    child = tuple(state[i] for i in permutation)
+                    length = cost + word.length
+                    if child not in children or length < children[child][0]:
+                        children[child] = length, child, factors + (word,)
+            if not children:
+                states = []
+                break
+            states = sorted(children.values(), key=lambda row: (
+                row[0] + penalty * sum(a != b for a, b in zip(row[1], goal))))[:width]
+        for _, state, factors in states:
+            if state == goal:
+                consider(factors)
+    return best
+
+
+def _master_grip_routes(cube, chain, start, goal, best, cancel):
+    """Sift independent colour matches in all certified body orientations."""
+    import numpy as np
+    from cube.polyhedral import Move
+    from solver.polyhedral import inverse, simplify
+    from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
+
+    kind, n = cube.puzzle_kind, cube.n
+    certified = {axes for axes, _ in _turn_rotations(kind, n)}
+    wanted = np.asarray(goal, dtype=np.uint8)
+    entered = np.asarray(start, dtype=np.uint8)
+    states, mappings, penalties = [], [], []
+    for axes, _, slots in _slot_rotations(kind, n):
+        if axes not in certified:
+            continue
+        colours = np.empty(cube.color_count, dtype=np.uint8)
+        colours[wanted] = wanted[slots]
+        oriented = np.empty_like(entered)
+        oriented[slots] = colours[entered]
+        for weight in (4, 16):
+            states.append(oriented)
+            mappings.append(inverse(axes))
+            penalties.append(weight)
+    if not states:
+        return best
+    states = np.asarray(states)
+    weights = np.asarray(penalties)
+    routes = np.arange(len(states))
+    lengths_so_far = np.zeros(len(routes), dtype=np.int32)
+    levels = []
+    fixed = []
+    for slot in chain.base:
+        if len(chain.trans[slot]) > 1:
+            levels.append(slot)
+            fixed.append([])
+        elif fixed:
+            fixed[-1].append(slot)
+    choices = np.empty((len(routes), len(levels)), dtype=np.intp)
+    for level, slot in enumerate(levels):
+        if cancel and cancel():
+            raise InterruptedError()
+        row = chain.trans[slot]
+        targets = np.fromiter(row, dtype=np.intp)
+        source, column = np.nonzero(states[:, targets] == goal[slot])
+        if not len(source):
+            return best
+        actions = np.asarray([p for p, _ in row.values()], dtype=np.uint8)
+        lengths = np.fromiter((w.length for _, w in row.values()), dtype=np.int32)
+        children = states[source[:, None], actions[column]]
+        if fixed[level]:
+            valid = np.all(children[:, fixed[level]] == wanted[fixed[level]], axis=1)
+            children, column, source = children[valid], column[valid], source[valid]
+            if not len(source):
+                return best
+        distances = lengths_so_far[source] + lengths[column]
+        group = routes[source]
+        cost = distances + weights[group] * np.count_nonzero(children != wanted, axis=1)
+        ranked = np.lexsort((cost, group))
+        positions = np.arange(len(ranked))
+        starts = np.r_[True, np.diff(group[ranked]) != 0]
+        within_group = positions - np.maximum.accumulate(np.where(starts, positions, 0))
+        kept = ranked[within_group < 12]
+        routes = group[kept]
+        states = children[kept]
+        lengths_so_far = distances[kept]
+        choices = choices[source[kept]]
+        choices[:, level] = targets[column[kept]]
+    order = cube.geometry.spec.turn_order
+    completed = np.flatnonzero(np.all(states == wanted, axis=1))
+    for index in completed[np.argsort(lengths_so_far[completed])[:12]]:
+        if cancel and cancel():
+            raise InterruptedError()
+        factors = (chain.trans[slot][target][1] for slot, target in zip(levels, choices[index]))
+        word = simplify((m for factor in factors for m in factor.inverse().flatten(order, cancel)), order)
+        if len(word) < len(best):
+            back = mappings[routes[index]]
+            best = tuple(Move(back[m.axis], m.layer, m.amount) for m in word)
+    return best
+
+
 def solve_expanded(cube,cancel=None,progress=None):
     from solver.polyhedral import StabilizerChain, simplify
     if cancel and cancel():raise InterruptedError()
@@ -95,6 +218,30 @@ def solve_expanded(cube,cancel=None,progress=None):
     # A transversal at k fixes all points above k. Solving those points in
     # descending order is an exhaustive coset search even for repeated colours.
     base=getattr(chain,'base',tuple(reversed(range(len(start)))))
+    order=cube.geometry.spec.turn_order
+
+    def replay_solved(word):
+        replay = cube.entered()
+        for move in word:
+            if cancel and cancel():
+                raise InterruptedError()
+            replay.apply_move(move)
+        return replay.is_solved()
+
+    professor = cube.puzzle_kind == 'professor_pentagonal'
+    if professor:
+        from solver.professor_pentagonal import labelled_solution
+
+        exact = labelled_solution(cube, chain, base, cancel)
+        fast = _shorter_chain_word(chain, base, start, goal, order, None, cancel,
+                                   trials=_PROFESSOR_TRIALS)
+        candidates = sorted((word for word in (fast, exact) if word is not None), key=len)
+        for word in candidates:
+            if replay_solved(word):
+                if progress:
+                    progress(1, 1)
+                return word
+
     seen=set();factors=[]
     def choices(level,current):
         if current==goal:return iter((None,))
@@ -122,16 +269,21 @@ def solve_expanded(cube,cancel=None,progress=None):
             continue
         _,_,_,child,word=item
         nodes+=1
+        if professor and nodes >= _PROFESSOR_FALLBACK_NODES:
+            raise TimeoutError('Professor Pentagonal fallback search exhausted its node budget')
         if progress and nodes%256==0:progress(-1,0)
         factors.append(word)
         stack.append((level+1,child,choices(level+1,child)))
     if found is None:raise ValueError('The entered puzzle is not a legal state')
-    order=cube.geometry.spec.turn_order
     result=simplify(tuple(move for word in found for move in word.inverse().flatten(order,cancel)),order)
-    replay=cube.entered()
-    for move in result:
-        if cancel and cancel():raise InterruptedError()
-        replay.apply_move(move)
-    if not replay.is_solved():raise ValueError('Expanded puzzle solution replay failed')
-    if progress:progress(1,1)
-    return result
+    candidate = result
+    if cube.puzzle_kind == 'master_pentultimate':
+        candidate = _shorter_chain_word(chain, base, start, goal, order, result, cancel)
+        if len(candidate) >= 500 and getattr(chain, 'base', None):
+            candidate = _master_grip_routes(cube, chain, start, goal, candidate, cancel)
+    options = (result,) if candidate is result else (candidate,result)
+    for word in options:
+        if replay_solved(word):
+            if progress:progress(1,1)
+            return word
+    raise ValueError('Expanded puzzle solution replay failed')

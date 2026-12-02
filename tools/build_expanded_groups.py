@@ -46,6 +46,9 @@ def run(kind):
     records=build(pool,base,group.basic_orbits,parity_orbits,compact,backwards,
                   report=lambda level,size,longest,count:print(kind,level,size,longest,count,flush=True),
                   preserve_group=True)
+    if kind == 'master_pentultimate':
+        from tools.shorten_stabilizer_rows import shorten_rows
+        shorten_rows(cube, base, records)
     verified=0
     for row in records:
         for entry in row.values():

@@ -47,3 +47,47 @@ def test_high_minx_invalid_centres_rejected_before_core_solve(n,missing,monkeypa
     monkeypatch.setattr(polyhedral_reduction,'solve_minx',must_not_solve_core)
     with pytest.raises(ValueError,match='enter every sticker' if missing else 'color counts'):
         solve_polyhedral(cube)
+
+
+def test_extra_high_minx_cycles_preserve_the_core_and_solved_orbits():
+    from solver.minx_plans import core_orbit_plan
+    from solver.polyhedral import apply_word, piece_orbits
+    from solver.polyhedral_cycle_symmetry import cycle_variants
+    from solver.polyhedral_reduction import Transports
+
+    cube = PolyhedralPuzzle('megaminx', 11)
+    geometry = cube.geometry
+    orbits = piece_orbits('megaminx', cube.n)
+    targets = {i: orbit for i, orbit in enumerate(orbits) if len(orbit) == 60}
+    macros, order, staged = core_orbit_plan(cube, targets)
+    assert staged
+    guarded = {s for i, orbit in enumerate(orbits) if i not in targets
+               for p in orbit for s in geometry.pieces[p]}
+    checked = set()
+    for i in order:
+        orbit = targets[i]
+        count = len(geometry.pieces[orbit[0]])
+        slots = {s for p in orbit for s in geometry.pieces[p]}
+        if count not in checked:
+            primitive, base = macros[i]
+            original = Transports(cube, orbit, base, both_directions=True, primitive=primitive)
+            variants = cycle_variants(cube, orbit, primitive, tuple(sorted(guarded)))
+            expanded = Transports(cube, orbit, base, both_directions=True,
+                                  primitive=primitive, cycle_roots=variants)
+            target = max(expanded.roots.keys() - original.roots.keys())
+            size = len(orbit)
+            cycle = tuple(orbit[position] for position in
+                          (target // (size * size), (target // size) % size, target % size))
+            word = expanded.conjugate(cycle, primitive, simplify_result=False)
+            assert len(word) == len(primitive)
+            assert len(word) < len(original.conjugate(cycle, primitive, simplify_result=False))
+            permutation = apply_word(geometry, word)
+            assert all(permutation[s] == s for s in guarded)
+            assert {geometry.stickers[s].piece for s in slots if permutation[s] != s} == set(cycle)
+            for source, target_piece in zip(cycle, cycle[1:] + cycle[:1]):
+                assert {permutation[s] for s in geometry.pieces[source]} == set(geometry.pieces[target_piece])
+            checked.add(count)
+        guarded.update(slots)
+        if checked == {1, 2}:
+            break
+    assert checked == {1, 2}

@@ -91,6 +91,7 @@ def test_deep_scrambles_reenter_without_history_and_guarded_solution_replays(see
         c=TwinsPCubesState(paints=observed_colors(source))
     assert not hasattr(c,'history')
     before=c.signature();word=solve(c,seconds=30.)
+    assert len(word) < 1500
     assert c.clone().apply_moves(word).is_solved()
     assert c.signature()==before
 
@@ -144,5 +145,16 @@ def test_background_solve_service_uses_reference_solver_and_replays_without_hist
     service=SolveService();service.start(cube,complete)
     assert done.wait(30.)
     assert results[0].success,results[0].message
+    assert len(results[0].moves) < 1500
     assert cube.clone().apply_moves(results[0].moves).is_solved()
     assert cube.signature()==before
+
+
+def test_reference_petal_routes_count_physical_turns():
+    from cube.twins_pcubes_aligned import expand
+    from solver.twins_pcubes import _profile
+
+    stages = _profile.data()['leaf_stages']
+    assert [len(row['slots']) for row in stages] == [24] * 5
+    assert all(row['alternates'] for row in stages)
+    assert sum(len(expand(Move(*m) for m in row['word'])) for row in stages) <= 79

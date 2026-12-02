@@ -9,6 +9,24 @@ from solver.solution_loops import shorten_visible_loops
 from solver.minx_plans import orbit_plan
 
 
+@pytest.mark.parametrize('n', (2, 4))
+def test_even_drum_centres_spin_with_their_own_outer_layers(n):
+    from math import dist
+    from cube.polyhedral import scale
+
+    cube = PolyhedralPuzzle('war_drum', n)
+    geometry = cube.geometry
+    for face, normal in enumerate(geometry.spec.normals):
+        centre = scale(normal, geometry.spec.bounds[face])
+        slot, = (i for i, sticker in enumerate(geometry.stickers)
+                 if sticker.face == face and dist(geometry.centres[sticker.piece], centre) < 1e-7)
+        piece = geometry.stickers[slot].piece
+        for move in cube.moves():
+            moving = geometry.layers[move.axis][move.layer]
+            assert (piece in moving) == (move.axis == face and move.layer == 0)
+            assert geometry.permutation(move)[slot] == slot
+
+
 @pytest.mark.parametrize('n',range(4,14))
 def test_offline_minx_plans_preserve_protected_stickers(n):
     cube=PolyhedralPuzzle('megaminx',n);g=cube.geometry
@@ -66,6 +84,27 @@ def test_icosahedron_overrides_preserve_exact_core_action():
             assert len(replacement['word'])<len(replacement['original'])
             count+=1
     assert count==11
+
+
+def test_fifth_order_icosahedron_centre_variants_leave_other_orbits_fixed():
+    from solver.icosahedron import _cycles
+    from solver.polyhedral_cycle_symmetry import cycle_variants
+
+    cube = PolyhedralPuzzle('icosahedron', 5)
+    geometry = cube.geometry
+    orbit = piece_orbits('icosahedron', 5)[2]
+    record = _cycles()['5']['cycles']['2']
+    original = tuple(Move(*move) for move in record['word'])
+    slots = {s for piece in orbit for s in geometry.pieces[piece]}
+    protected = tuple(s for s in range(len(geometry.stickers)) if s not in slots)
+    variants = iter(cycle_variants(cube, orbit, original, protected))
+    trip, formula = next((trip, word) for trip, word in variants if set(trip) != set(record['base']))
+    permutation = apply_word(geometry, formula)
+    assert len(formula) == len(original)
+    assert all(permutation[s] == s for s in protected)
+    assert {geometry.stickers[s].piece for s in slots if permutation[s] != s} == set(trip)
+    for a, b in zip(trip, trip[1:] + trip[:1]):
+        assert permutation[geometry.pieces[a][0]] == geometry.pieces[b][0]
 
 
 @pytest.mark.parametrize('n',(2,3,4,5))

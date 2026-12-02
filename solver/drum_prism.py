@@ -8,8 +8,7 @@ import zlib
 
 from cube.polyhedral import Move
 from solver.lattice_data import geometry_key
-from solver.polyhedral import (identify, inverse_word, compose, inverse,
-                               piece_orbits, simplify)
+from solver.polyhedral import compose, identify, inverse, piece_orbits, simplify
 
 
 def core_points(cube):
@@ -39,26 +38,48 @@ def _record(cube):
     return record
 
 
-def _labeled_core(cube, record, cancel, progress):
+@lru_cache(maxsize=4)
+def _labeled_rows(kind, size, order):
+    """Prepare the inverse transversals once for repeated state searches."""
+    rows = _assets()[f'{kind}:{size}']['rows']
+    inverse_moves = {}
+    compiled = []
+    for row in rows:
+        entries = {}
+        for slot, (permutation, word) in row.items():
+            moves = []
+            for move in reversed(word):
+                key = tuple(move)
+                if key not in inverse_moves:
+                    inverse_moves[key] = Move(*move).inverse(order)
+                moves.append(inverse_moves[key])
+            entries[int(slot)] = (inverse(permutation), tuple(moves))
+        compiled.append(entries)
+    return tuple(compiled)
+
+
+def _labeled_core(cube, record, cancel, progress, *, full=None):
     points = record['points']
     index = {s: i for i, s in enumerate(points)}
-    full = identify(cube)
+    if full is None:
+        full = identify(cube)
     state = tuple(index[full[s]] for s in points)
     solution = []
+    order = cube.geometry.spec.turn_order
+    rows = _labeled_rows(cube.puzzle_kind, cube.n, order)
     for k in range(len(points)-1, -1, -1):
         if cancel and cancel():
             raise InterruptedError()
         if state[k] != k:
-            entry = record['rows'][k].get(str(state[k]))
+            entry = rows[k].get(state[k])
             if entry is None:
                 return None
             permutation, word = entry
-            state = compose(state, inverse(permutation))
-            solution.extend(inverse_word(tuple(Move(*m) for m in word),
-                                         cube.geometry.spec.turn_order))
+            state = compose(state, permutation)
+            solution.extend(word)
         if progress:
             progress(len(points)-k, len(points))
-    return simplify(solution, cube.geometry.spec.turn_order)
+    return simplify(solution, order)
 
 
 def _colored_core(cube, record, cancel, progress):
@@ -187,13 +208,13 @@ def _optimize_core(cube, record, cancel=None, budget=_CORE_OPTIMIZE_BUDGET):
 
 def solve_drum_prism(cube, cancel=None, progress=None, verify=True):
     record = _record(cube)
-    identify(cube)  # Colour counts, physical piece combinations and handedness.
+    full = identify(cube)  # Colour counts, physical piece combinations and handedness.
     if cube.puzzle_kind == 'war_drum':
         # The War Drum core is expanded here; the pentahedron re-expands its
         # own core in solver.pentahedron_high, so it must stay raw.
         word = _optimize_core(cube, record, cancel)
     else:
-        word = _labeled_core(cube, record, cancel, progress)
+        word = _labeled_core(cube, record, cancel, progress, full=full)
         if word is None:
             word = _colored_core(cube, record, cancel, progress)
     if not verify and cube.puzzle_kind != 'war_drum':
@@ -205,7 +226,8 @@ def solve_drum_prism(cube, cancel=None, progress=None, verify=True):
             raise InterruptedError()
         work.apply_move(move)
     if cube.puzzle_kind == 'war_drum':
-        from solver.polyhedral_reduction import Transports, orbit_word
+        from solver.polyhedral_reduction import Transports, costed_cycle_word, orbit_word
+        use_short_cycles = cube.n >= 4
         for stage, (orbit_id, data) in enumerate(record['cycles'].items()):
             if cancel and cancel():
                 raise InterruptedError()
@@ -218,9 +240,13 @@ def solve_drum_prism(cube, cancel=None, progress=None, verify=True):
                 destination[indexes[pos]] = indexes[home]
             primitive = tuple(Move(*m) for m in data['word'])
             transports = Transports(work, orbit, tuple(data['base']), cancel,
-                                    both_directions=True)
+                                    both_directions=True,
+                                    primitive=primitive if use_short_cycles else None)
             moves = orbit_word(transports, orbit, destination, primitive, solution,
                                alternatives=len(work.geometry.pieces[orbit[0]]) == 1)
+            if use_short_cycles:
+                moves = costed_cycle_word(transports, orbit, destination, primitive,
+                                          moves, solution, budget=.08)
             for move in moves:
                 work.apply_move(move)
             solution.extend(moves)

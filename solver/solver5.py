@@ -183,7 +183,7 @@ def _reduce_edges_escalate(work, cancel_event, progress_callback, deadline: floa
     return None
 
 
-def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None) -> SolveResult:
+def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None, *, inner_turns=False) -> SolveResult:
     started=time.perf_counter()
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
@@ -193,6 +193,14 @@ def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None) -> SolveRe
     if cancelled():return finish(SolveResult(False,[],'nxn.cancelled',0,0,[]))
     if cube is None:return _solve_5x5(cube,cancel_event,progress_callback)
     if cube.is_solved():return finish(SolveResult(True,[],'',0,0,[]))
+    if inner_turns:
+        from solver.normal_shallow import solve_shallow
+        try:
+            moves = solve_shallow(cube, cancel_event)
+        except InterruptedError:
+            return finish(SolveResult(False, [], 'nxn.cancelled', 0, 0, [], 'cancelled'))
+        if moves is not None:
+            return finish(SolveResult(True, moves, '', 0, len(moves), []))
     try:
         baseline=_solve_5x5(cube,cancel_event,progress_callback,fast_only=True)
     except Exception as exc:
@@ -200,20 +208,43 @@ def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None) -> SolveRe
     if cancelled():return finish(SolveResult(False,[],'nxn.cancelled',0,0,[]))
     if not baseline.success:
         _emit(progress_callback,label='solver.continuing',progress=0.)
-    from solver.solver_n import solve_nxn
-    try:
-        # Orbit commutators are a state solver, including for facelet input.
-        # They are the fallback on failure as well as a shorter-word option.
-        candidate=solve_nxn(cube,cancel_event,progress_callback if not baseline.success else None)
-    except Exception as exc:
-        candidate=SolveResult(False,[],str(exc),0,0,[])
+    from solver.solver_n import _compress, solve_nxn
+
+    def solve_by_orbits(direct):
+        try:
+            return solve_nxn(cube, cancel_event, progress_callback if not baseline.success else None,
+                             direct_inner_turns=direct)
+        except Exception as exc:
+            return SolveResult(False, [], str(exc), 0, 0, [])
+
+    candidate = solve_by_orbits(inner_turns)
+    if inner_turns and not candidate.success and not cancelled():
+        candidate = solve_by_orbits(False)
     if cancelled():return finish(SolveResult(False,[],'nxn.cancelled',0,0,[]))
-    for result in sorted((r for r in (baseline,candidate) if r.success),key=lambda r:len(r.moves)):
+    plans = []
+    for result in (baseline, candidate):
+        if not result.success:
+            continue
+        if inner_turns:
+            compact = _compress(result.moves, 5, inner_turns=True)
+            if len(compact) < len(result.moves):
+                plans.append((compact, result))
+        plans.append((result.moves, result))
+    for moves, result in sorted(plans, key=lambda plan: len(plan[0])):
         replay=cube.clone()
-        for move in result.moves:
-            if cancelled():return finish(SolveResult(False,[],'nxn.cancelled',0,0,[]))
-            replay.apply_move(move)
-        if replay.is_solved():return finish(result)
+        try:
+            for move in moves:
+                if cancelled():return finish(SolveResult(False,[],'nxn.cancelled',0,0,[]))
+                replay.apply_move(move)
+        except ValueError:
+            continue
+        if replay.is_solved():
+            if moves != result.moves:
+                result.moves = moves
+                result.move_count = len(moves)
+                if result.message:
+                    result.message = f"已还原，共 {len(moves)} 步"
+            return finish(result)
     if candidate.success or baseline.success:
         return finish(SolveResult(False,[],'nxn.error.replay',0,0,[]))
     return finish(candidate)

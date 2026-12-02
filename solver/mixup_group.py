@@ -7,6 +7,7 @@ from functools import lru_cache
 from itertools import combinations
 import json
 from pathlib import Path
+from time import monotonic
 import zlib
 import hashlib
 
@@ -44,6 +45,50 @@ def compact(moves):
             else:continue
         result.append(move)
     return tuple(result)
+
+
+def shorten_shape_word(cube, moves, cancel=None, seconds=.5):
+    """Replace detours with a legal turn to an identical full piece pose."""
+    word = compact(moves)
+    if len(word) < 32 or len(word) > 20000 or seconds <= 0:
+        return word
+    deadline = monotonic() + seconds
+    model = geometry(cube.puzzle_kind)
+    states = [tuple(cube.frames)]
+    last = {states[0]: 0}
+    features = model.state_features(states[0])
+    for index, move in enumerate(word, 1):
+        if cancel and cancel():
+            raise InterruptedError()
+        if monotonic() >= deadline:
+            return word
+        applied = model.apply(states[-1], features, move)
+        if applied is None:
+            return word
+        frames, features = applied
+        states.append(frames)
+        last[frames] = index
+    result = []
+    index = 0
+    while index < len(word):
+        if cancel and cancel():
+            raise InterruptedError()
+        if monotonic() >= deadline:
+            break
+        frames = states[index]
+        end = last[frames]
+        if end > index:
+            index = end
+            continue
+        end = index + 1
+        step = word[index]
+        for target, move in model.children(frames, model.state_features(frames), complete=True):
+            stop = last.get(target, -1)
+            if stop > end:
+                end, step = stop, move
+        result.append(step)
+        index = end
+    return compact(tuple(result) + word[index:])
 
 
 def erase_coloured_loops(cube,moves,cancel=None):
@@ -401,7 +446,8 @@ class GeometryGroup:
             result.extend(before);result.extend(parents[c][1]);result.extend(m for word in reversed(after) for m in word)
         return compact(result)
 
-    def restore_colours(self,cube,cancel=None,ready=None,seconds=20.,node_limit=50000):
+    def restore_colours(self,cube,cancel=None,ready=None,seconds=20.,node_limit=50000,*,
+                        mismatch_weight=None,retry=True):
         """Solve the coloured coset, without assigning invisible piece labels."""
         from time import monotonic
         colours=[-1]*self.degree
@@ -427,10 +473,12 @@ class GeometryGroup:
             k=level,beta
             if k not in costs:costs[k]=sum(self.strong_cost(ref+1) for ref in self.transversals[level][beta][1])
             return costs[k]
-        element=self.element(cube.frames);preferred=self.factors(element)
-        if preferred is None and element is not None:
-            equivalent=self.equivalent_element(element,cancel)
-            if equivalent is not None:element=equivalent;preferred=self.factors(element)
+        element=preferred=None
+        if mismatch_weight is None:
+            element=self.element(cube.frames);preferred=self.factors(element)
+            if preferred is None and element is not None:
+                equivalent=self.equivalent_element(element,cancel,seconds=min(2.,seconds))
+                if equivalent is not None:element=equivalent;preferred=self.factors(element)
         preferred_beta=[]
         if preferred is not None:
             residual=tuple(element)
@@ -457,13 +505,15 @@ class GeometryGroup:
                 next_state=tuple(state[permutation[i]] for i in range(self.degree))
                 incorrect=sum(a!=b for a,b in zip(next_state,self.desired))
                 priority=0 if on_preferred and preferred is not None and beta==preferred_beta[level] else 1
-                candidates.append((priority,steps,incorrect,beta,next_state))
-            for priority,steps,incorrect,beta,next_state in sorted(candidates):
+                rank=steps if mismatch_weight is None else steps+mismatch_weight*incorrect
+                candidates.append((priority,rank,incorrect,beta,steps,next_state))
+            for priority,_,incorrect,beta,steps,next_state in sorted(candidates):
                 result=visit(level+1,next_state,budget-steps,on_preferred and priority==0)
                 if result is not None:return ((level,beta),)+result
             return None
         try:factors=visit(0,tuple(colours),60000)
         except ValueError:
+            if not retry:raise
             word=self.transport_values(colours,self.desired,cancel,seconds=5.,coherent=self.coherent)
             state=tuple(cube.frames);features=self.model.describe(state)[0]
             for move in word:

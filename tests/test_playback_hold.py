@@ -104,3 +104,37 @@ def test_hold_zero_advances_immediately():
     sc._schedule_next()
     assert advanced == [True]
     assert sc._hold_ev is None
+
+
+def test_high_order_inner_turn_plays_and_reverses_as_one_step(monkeypatch):
+    from cube.cube_n import CubeN
+    from cube.ghost import band_token
+    from cube.coordinates import coord_values
+
+    app = ps._app()
+    app.n, app.cube = 14, CubeN.solved(14)
+    screen = PlaybackScreen()
+    screen.build_ui()
+    screen.view = _FakeView()
+    screen._work = app.cube.clone()
+    coordinates = tuple(coord_values(app.n)[::-1][2:4])
+    token = band_token(0, coordinates, -90)
+    screen._moves = [token]
+    steps = []
+
+    def finish_animation(step):
+        steps.append((step.layers, step.angle))
+        screen._after_turn(step)
+
+    monkeypatch.setattr(screen, '_animate_step', finish_animation)
+    screen._idx = -1
+    screen._advance()
+    assert steps == [(coordinates, -90)]
+    assert 'R[3,4]' in screen.lbl_stage.text
+    moved = screen._work.clone()
+
+    screen._play_move(token, reverse=True)
+    assert steps == [(coordinates, -90), (coordinates, 90)]
+    assert screen._work.cubies == app.cube.cubies
+    screen._replay_to(0)
+    assert screen._work.cubies == moved.cubies

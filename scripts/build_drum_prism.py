@@ -1,4 +1,6 @@
 """Produce complete stabilizers and independent orbit cycles, not scrambles."""
+from collections import defaultdict
+from heapq import heappop, heappush
 import json
 from pathlib import Path
 import sys
@@ -7,12 +9,111 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from cube.polyhedral import PolyhedralPuzzle
+from cube.polyhedral import Move, PolyhedralPuzzle
 from solver.drum_prism import core_points
 from solver.lattice_data import geometry_key
-from solver.polyhedral import StabilizerChain, piece_orbits, simplify, apply_word
+from solver.polyhedral import StabilizerChain, apply_word, compose, inverse, inverse_word, piece_orbits, simplify
+from solver.polyhedral_optimize import _atoms
 from solver.polyhedral_reduction import primitives, _macro_cost
 from scripts.compact_polyhedral_assets import compact
+
+
+def _short_transversals(pivot, identity, generators):
+    """Shortest paths of the pivot under generators that fix earlier points."""
+    shortest = {pivot: (0, identity, ())}
+    pending = [(0, pivot)]
+    while pending:
+        cost, position = heappop(pending)
+        distance, action, word = shortest[position]
+        if distance != cost:
+            continue
+        for step, moves in generators:
+            destination = step[position]
+            next_cost = cost + len(moves)
+            if destination != position and (destination not in shortest or next_cost < shortest[destination][0]):
+                shortest[destination] = (next_cost, compose(action, step), word + moves)
+                heappush(pending, (next_cost, destination))
+    return shortest
+
+
+def shorten_prism_rows(cube, points, rows):
+    """Rebuild long prism transversals using shorter Schreier generators."""
+    geometry = cube.geometry
+    order = geometry.spec.turn_order
+    identity = tuple(range(len(points)))
+    point_index = {point: i for i, point in enumerate(points)}
+    levels = defaultdict(dict)
+    max_word = 100
+    max_active = 100
+
+    def projected(action):
+        return tuple(point_index[action[point]] for point in points)
+
+    def add_generator(level, action, word):
+        table = levels[level]
+        for permutation, moves in ((action, word), (inverse(action), inverse_word(word, order))):
+            previous = table.get(permutation)
+            if previous is None or len(moves) < len(previous):
+                table[permutation] = moves
+        if len(table) > 6 * max_active:
+            levels[level] = dict(sorted(table.items(), key=lambda item: len(item[1]))[:3 * max_active])
+
+    for move in _atoms(cube):
+        action = projected(geometry.permutation(move))
+        if action != identity:
+            level = max(i for i, target in enumerate(action) if target != i)
+            add_generator(level, action, (move,))
+
+    original = [{int(slot): (tuple(action), tuple(Move(*move) for move in word))
+                 for slot, (action, word) in row.items()} for row in rows]
+    for level, row in enumerate(original):
+        for action, word in row.values():
+            if 0 < len(word) <= max_word:
+                add_generator(level, action, word)
+
+    rebuilt = [dict(row) for row in original]
+    for pivot in range(len(points) - 1, -1, -1):
+        row = rebuilt[pivot]
+        if len(row) <= 1:
+            continue
+        active = [(action, word) for level in range(pivot + 1) for action, word in levels[level].items()
+                  if any(action[slot] != slot for slot in row)]
+        active.sort(key=lambda item: len(item[1]))
+        active = active[:max_active]
+        for slot, (_, action, word) in _short_transversals(pivot, identity, active).items():
+            word = simplify(word, order)
+            if len(word) < len(row[slot][1]):
+                row[slot] = action, word
+
+        returning = {slot: (inverse(action), inverse_word(word, order))
+                     for slot, (action, word) in row.items()}
+        for slot, (outward, prefix) in row.items():
+            for action, word in active:
+                inward, suffix = returning[action[slot]]
+                if len(prefix) + len(word) + len(suffix) > 2 * max_word:
+                    continue
+                # Visit the slot, apply a generator, then return the pivot.
+                # The closed walk supplies an action for a deeper stabilizer.
+                combined = tuple(inward[action[point]] for point in outward)
+                level = next((i for i in range(pivot - 1, -1, -1) if combined[i] != i), None)
+                if level is None:
+                    continue
+                word = simplify(prefix + word + suffix, order)
+                if len(word) <= max_word:
+                    add_generator(level, combined, word)
+
+    result = []
+    for pivot, (previous, row) in enumerate(zip(original, rebuilt)):
+        if row.keys() != previous.keys():
+            raise ValueError('Prism stabilizer row lost a reachable slot')
+        entries = {}
+        for slot, (action, word) in row.items():
+            if (projected(apply_word(geometry, word)) != action or action[pivot] != slot
+                    or action[pivot + 1:] != identity[pivot + 1:]):
+                raise ValueError('Prism stabilizer word does not realize its declared action')
+            entries[str(slot)] = [list(action), [[move.axis, move.layer, move.amount] for move in word]]
+        result.append(entries)
+    return result
 
 
 def build_cycles(cube, points, targets):
@@ -71,6 +172,8 @@ def build():
                     entries[str(destination)] = [list(permutation),
                         [[m.axis, m.layer, m.amount] for m in moves]]
                 rows.append(entries)
+            if kind == 'pentahedron' and n in (4, 5):
+                rows = shorten_prism_rows(cube, points, rows)
             targets = {i: orbit for i, orbit in enumerate(piece_orbits(kind, n))
                        if kind == 'war_drum' and len(orbit) > 6
                        and len(g.pieces[orbit[0]]) < 3}

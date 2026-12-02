@@ -244,6 +244,17 @@ class TestFullSolve:
         assert result.success
         assert result.move_count == 0
 
+    def test_inner_turns_solve(self):
+        from cube.scramble import random_scramble
+        cube = Cube4.solved()
+        cube.apply_moves(random_scramble(4, random.Random(7), 'cube'))
+        result = solve_4x4(cube, inner_turns=True)
+        assert result.success, result.message
+        verify = cube.clone()
+        _apply(verify, result.moves)
+        assert verify.is_solved()
+        assert result.move_count <= 80
+
     def test_result_stages(self, rng):
         faces = ["R", "L", "U", "D", "F", "B"]
         suff = ["", "'", "2"]

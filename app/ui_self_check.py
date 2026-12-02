@@ -51,6 +51,11 @@ def _steps(app):
         ('CuboidSixViewScreen',lambda:app.new_polyhedral('camouflage_3',3)),
         ('PentacleScreen',lambda:app.new_pentacle()),('BlankerScreen',lambda:app.new_blanker()),
         ('ContainerScreen',lambda:app.new_container()),('MirrorMinxScreen',lambda:app.new_mirror_minx(3)),
+        # 球形边转动系列：紫荆花五魔方曾因指纹量化差异在手机打开即闪退。
+        ('EdgeJumblingInputScreen',lambda:app.new_polyhedral('mf8_bauhinia_minx',3)),
+        ('EdgeJumblingTwistScreen',lambda:app.new_polyhedral('mf8_bauhinia_minx',3)),
+        ('EdgeJumblingInputScreen',lambda:app.new_polyhedral('clover',3)),
+        ('EdgeJumblingInputScreen',lambda:app.new_polyhedral('helicopter',3)),
     ])
     return steps
 
@@ -121,6 +126,7 @@ class UISelfCheck:
             self._pending=(name,dict(puzzle_kind=getattr(cube,'puzzle_kind',getattr(self.app,'puzzle_kind',None)),
                                      order=getattr(cube,'n',getattr(self.app,'n',None))))
             self._pending_since=monotonic()
+            self._shot_tries=0
         except Exception:
             self.report.append({"screen": name, "status": "error",
                                 "traceback": traceback.format_exc()})
@@ -142,6 +148,13 @@ class UISelfCheck:
                 repeated=sum(screen==name for screen,_ in self._steps)>1
                 shot_name=(f"{name}-{entry.get('puzzle_kind')}-{entry.get('order')}" if repeated else name)
                 entry["shot"] = self._capture(shot_name)
+                if (not entry['shot'] or entry['shot'].startswith('shot-failed:')) \
+                        and getattr(self,'_shot_tries',0) < 24:
+                    # 真机上的重网格（紫荆花/五魔方/五角星）建面比桌面慢，
+                    # 0.35s 时可能还没画出第一帧；最多再等 6s 再判定失败。
+                    self._shot_tries=getattr(self,'_shot_tries',0)+1
+                    Clock.schedule_once(self._shot,.25)
+                    return
                 if not entry['shot'] or entry['shot'].startswith('shot-failed:'):
                     entry.update(status='error',traceback='Requested screenshot was not captured')
             self.report.append(entry)

@@ -4,7 +4,8 @@ Usage:
     adb shell am start -n com.example.cubesolver/org.kivy.android.PythonActivity \
         --es bench "megaminx:13:12345,football:5:12345"
 
-Each item is ``kind:order[:seed]``. Results are written to logcat with the
+Each item is ``kind:order[:seed[:seconds]]``. Seconds configures the primary
+search budget for order-three Megaminx. Results are written to logcat with the
 ``device_bench`` tag and the app exits afterwards.
 """
 import json
@@ -49,6 +50,52 @@ def requested():
     return None
 
 
+def _solve_nxn(cube, n):
+    """Mirror services.solve_service's dispatch for plain n×n cubes."""
+    if n == 2:
+        from solver.solver2 import solve_2x2
+        return solve_2x2(cube)
+    if n == 3:
+        from cube.conversion import cubies_to_facelets
+        from solver.solver3 import solve_3x3
+        return solve_3x3(cubies_to_facelets(cube.cubies, 3))
+    if n == 4:
+        from solver.solver4 import solve_4x4
+        return solve_4x4(cube, inner_turns=True)
+    from solver.solver5 import solve_5x5
+    return solve_5x5(cube, inner_turns=True)
+
+
+def _run_cube(item, kind, n, seed):
+    import random as _random
+    from cube.scramble import random_scramble
+
+    if n == 2:
+        from cube.cube2 import Cube2 as _Cube
+    elif n == 3:
+        from cube.cube3 import Cube3 as _Cube
+    elif n == 4:
+        from cube.cube4 import Cube4 as _Cube
+    else:
+        from cube.cube5 import Cube5 as _Cube
+    cube = _Cube.solved()
+    moves = random_scramble(n, _random.Random(seed), 'cube')
+    for move in moves:
+        cube.apply_move(move)
+    started = time.perf_counter()
+    result = _solve_nxn(cube, n)
+    elapsed = time.perf_counter() - started
+    replay = cube.clone()
+    for move in result.moves:
+        replay.apply_moves([move])
+    return {
+        "kind": kind, "n": n, "seed": seed, "scramble_length": len(moves),
+        "seconds": round(elapsed, 3), "moves": len(result.moves),
+        "replay_ok": replay.is_solved(), "success": result.success,
+        "stages": {stage.name: len(stage.moves) for stage in result.stages},
+    }
+
+
 def _run_one(item):
     from cube.polyhedral import PolyhedralPuzzle
     from cube.polyhedral_scramble import scramble, scramble_length
@@ -58,12 +105,22 @@ def _run_one(item):
     kind = parts[0]
     n = int(parts[1])
     seed = int(parts[2]) if len(parts) > 2 else 12345
+    budget = None
+    if len(parts) == 4 and kind == 'megaminx' and n == 3:
+        budget = float(parts[3])
+        if not 0 < budget <= 20:
+            raise ValueError('Megaminx benchmark budget must be between 0 and 20 seconds')
+    elif len(parts) > 3:
+        raise ValueError('This benchmark only accepts a budget for order-three Megaminx')
+    if kind == 'cube':
+        return _run_cube(item, kind, n, seed)
     cube = PolyhedralPuzzle.solved(kind, n)
     cube.colors = [s.face for s in cube.geometry.stickers]
     length = scramble_length(cube)
     scramble(cube, length, seed=seed)
+    cube = cube.entered()
     started = time.perf_counter()
-    solution = solve_polyhedral(cube)
+    solution = solve_polyhedral(cube, minx_budget=budget)
     elapsed = time.perf_counter() - started
     replay = cube.clone()
     for move in solution:
@@ -72,6 +129,7 @@ def _run_one(item):
         "kind": kind, "n": n, "seed": seed, "scramble_length": length,
         "seconds": round(elapsed, 3), "moves": len(solution),
         "replay_ok": replay.is_solved(),
+        **({"budget": budget} if budget is not None else {}),
     }
 
 

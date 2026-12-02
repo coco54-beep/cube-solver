@@ -2,7 +2,7 @@
 import math
 from cube.mirror_tower import piece_faces,SHELL_OFFSET
 from cube.mastermorphix import transform
-from cube.polyhedral import add,scale,cross,dot,unit,rotate
+from cube.polyhedral import add,scale,cross,dot,unit,rotate,turn_degrees
 from renderer.square1_view import Square1View
 from renderer.polyhedral_view import PolyhedralTwistView
 from renderer.mirror_material import SILVER, shade_surface
@@ -54,9 +54,9 @@ class MirrorTowerView(Square1View):
     def _motion(self,points,normal,slot,layer,start,width):
         if self._move is None or start not in self.cube.geometry.layers[self._move.axis][self._move.layer]:
             return points,normal
-        axis=self.cube.geometry.spec.axes[self._move.axis]
-        amount=self._move.amount%3
-        angle=(2*math.pi/3 if amount==1 else -2*math.pi/3)*self._fraction
+        spec=self.cube.geometry.spec
+        axis=spec.axes[self._move.axis]
+        angle=math.radians(turn_degrees(self._move,spec.turn_order))*self._fraction
         return tuple(rotate(p,axis,angle) for p in points),rotate(normal,axis,angle)
 
     def animate_move(self,move,on_done=None,duration=.3):

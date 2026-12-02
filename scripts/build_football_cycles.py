@@ -1,10 +1,13 @@
 """Generate state-independent Tuttminx cycles and edge flip relations."""
 from pathlib import Path
+from functools import lru_cache
 import json
 import math
 import sys
 import zlib
 import argparse
+
+import numpy as np
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -16,10 +19,111 @@ from solver.polyhedral import (piece_orbits, apply_word, compose, inverse,
 from solver.polyhedral_reduction import primitives, Transports
 from solver.lattice_data import geometry_key
 from solver.nxn_orbits import three_cycles
+from solver.polyhedral_optimize import _atoms
+
+
+ASSET = ROOT / 'solver' / 'data' / 'football_cycles.bin'
 
 
 def encoded(word):
     return [[m.axis,m.layer,m.amount] for m in word]
+
+
+def shorten_schedule(cube, record):
+    """Find a cheaper order of guarded one-turn and commutator cycles."""
+    g = cube.geometry
+    order = g.spec.turn_order
+    orbits = piece_orbits(cube.puzzle_kind, cube.n)
+    indices = tuple(record['order'])
+    slots = [np.asarray([s for p in orbits[i] for s in g.pieces[p]]) for i in indices]
+    reps = [np.asarray([g.pieces[p][0] for p in orbits[i]]) for i in indices]
+    core = np.asarray([s for i, orbit in enumerate(orbits) if i not in indices
+                       for p in orbit for s in g.pieces[p]])
+    owner = np.asarray([s.piece for s in g.stickers])
+    bits = 1 << np.arange(len(indices))
+    banks = [{} for _ in indices]
+    atoms = _atoms(cube)
+    actions = np.asarray([g.permutation(move) for move in atoms])
+    inverse_actions = np.argsort(actions, axis=1)
+    rows = np.arange(len(atoms))[:, None]
+
+    def inspect(permutations, formula):
+        candidates = np.flatnonzero(np.all(permutations[:, core] == core, axis=1))
+        if not len(candidates):
+            return
+        batch = permutations[candidates]
+        support = np.stack([np.count_nonzero(batch[:, s] != s, axis=1) for s in slots], axis=1)
+        touched = (support > 0) @ bits
+        for i, markers in enumerate(reps):
+            matches = np.flatnonzero(np.count_nonzero(owner[batch[:, markers]] != owner[markers], axis=1) == 3)
+            for j in matches:
+                action = batch[j]
+                moved = slots[i][action[slots[i]] != slots[i]]
+                if len(set(owner[moved])) != 3 or np.any(action[action[action[moved]]] != moved):
+                    continue
+                first = int(min(owner[moved]))
+                second = int(owner[action[g.pieces[first][0]]])
+                third = int(owner[action[g.pieces[second][0]]])
+                base = first, second, third
+                if len(set(base)) != 3 or owner[action[g.pieces[third][0]]] != first:
+                    continue
+                word = simplify(formula(int(candidates[j])), order)
+                mask = int(touched[j] ^ bits[i])
+                collateral = int(sum(support[j]) - support[j, i])
+                cost = len(word), collateral
+                previous = banks[i].get(mask)
+                if previous is None or cost < previous[0]:
+                    banks[i][mask] = cost, word, base
+
+    for index in indices:
+        word = tuple(Move(*m) for m in record['cycles'][str(index)]['word'])
+        inspect(np.asarray([apply_word(g, word)]), lambda _: word)
+    inspect(actions, lambda j: (atoms[j],))
+    for i, action in enumerate(actions):
+        after_pair = actions[:, action]
+        commutator = inverse_actions[rows, inverse_actions[i, after_pair]]
+        prepare = atoms[i]
+        undo = prepare.inverse(order)
+        inspect(commutator, lambda j: (prepare, atoms[j], undo, atoms[j].inverse(order)))
+
+    @lru_cache(maxsize=None)
+    def plan(done):
+        if done == (1 << len(indices)) - 1:
+            return (0, 0), ()
+        best = (float('inf'), float('inf')), ()
+        for i in range(len(indices)):
+            bit = 1 << i
+            if done & bit:
+                continue
+            for mask, (cost, word, base) in banks[i].items():
+                if done & mask:
+                    continue
+                remaining, tail = plan(done | bit)
+                total = cost[0] + remaining[0], cost[1] + remaining[1]
+                if total < best[0]:
+                    best = total, ((i, word, base),) + tail
+        return best
+
+    best, stages = plan(0)
+    old_cost = sum(len(row['word']) for row in record['cycles'].values())
+    if best[0] >= old_cost:
+        return record
+    fixed = set(map(int, core))
+    cycles = {}
+    for i, word, base in stages:
+        action = apply_word(g, word)
+        moved = {s for s in slots[i] if action[s] != s}
+        if (any(action[s] != s for s in fixed)
+                or moved != {s for p in base for s in g.pieces[p]}
+                or any(action[action[action[s]]] != s for s in moved)
+                or any({action[s] for s in g.pieces[a]} != set(g.pieces[b])
+                       for a, b in zip(base, base[1:] + base[:1]))):
+            raise ValueError('The shorter football schedule leaves its certified orbits')
+        cycles[str(indices[i])] = {'word': encoded(word), 'base': list(base)}
+        fixed.update(map(int, slots[i]))
+    print('Fifth-order cycle budget', old_cost, '->', best[0], flush=True)
+    alternate = {'order': [indices[i] for i, _, _ in stages], 'cycles': cycles}
+    return {**record, 'alternate_schedule': alternate}
 
 
 def flip_relations(cube,model,cycle):
@@ -96,8 +200,7 @@ def flip_relations(cube,model,cycle):
     return relations
 
 
-def build(orders=(3,5)):
-    path=ROOT/'solver'/'data'/'football_cycles.bin'
+def build(orders=(3,5), path=ASSET):
     records=json.loads(zlib.decompress(path.read_bytes())) if path.exists() else {}
     records={key:record for key,record in records.items() if key in ('3','5')}
     for order in orders:
@@ -133,7 +236,7 @@ def build(orders=(3,5)):
             record['edge_cycle']={'word':encoded(cycle[0]),
                                   'base':[model.originals[p] for p in cycle[1]]}
             record['edge_flips']=flip_relations(cube,model,cycle)
-        records[str(order)]=record
+        records[str(order)]=shorten_schedule(cube, record) if order == 5 else record
         temporary=path.with_suffix('.bin.tmp')
         temporary.write_bytes(zlib.compress(json.dumps(records,separators=(',',':')).encode('utf-8'),9))
         temporary.replace(path)
@@ -143,4 +246,15 @@ def build(orders=(3,5)):
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orders',type=int,nargs='+',choices=(3,5),default=(3,5))
-    build(parser.parse_args().orders)
+    parser.add_argument('--reschedule-existing', action='store_true')
+    parser.add_argument('--output', type=Path, default=ASSET)
+    args = parser.parse_args()
+    if args.reschedule_existing:
+        records = json.loads(zlib.decompress(ASSET.read_bytes()))
+        cube = PolyhedralPuzzle('football', 5)
+        if records['5']['geometry'] != geometry_key(cube.geometry):
+            raise ValueError('Football table does not match its geometry')
+        records['5'] = shorten_schedule(cube, records['5'])
+        args.output.write_bytes(zlib.compress(json.dumps(records, separators=(',', ':')).encode(), 9))
+    else:
+        build(args.orders, args.output)

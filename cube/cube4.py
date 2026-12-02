@@ -8,6 +8,7 @@ from cube.colors import DEFAULT_COLORS
 
 class Cube4(BaseCube):
     size = 4
+    supports_inner_bands = True
 
     @classmethod
     def solved(cls, colors: Optional[Dict[str, str]] = None) -> "Cube4":

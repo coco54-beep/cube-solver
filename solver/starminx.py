@@ -13,8 +13,44 @@ def asset():
 
 
 def solve_starminx(cube,cancel=None,progress=None):
+    from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
+
+    best = _solve_starminx(cube, cancel, progress)
+    if len(best) < 128:
+        return best
+    goal = [sticker.face for sticker in cube.geometry.stickers]
+    certified = {axes for axes, _ in _turn_rotations(cube.puzzle_kind, cube.n)}
+    rotations = _slot_rotations(cube.puzzle_kind, cube.n)
+    for axes, _, slots in rotations[::max(1, len(rotations)//4)][:4]:
+        if cancel and cancel():
+            raise InterruptedError()
+        if axes not in certified:
+            continue
+        colours = {goal[i]: goal[slot] for i, slot in enumerate(slots)}
+        entered = cube.entered()
+        for i, slot in enumerate(slots):
+            entered.colors[slot] = colours[cube.colors[i]]
+        try:
+            word = _solve_starminx(entered, cancel)
+        except ValueError:
+            continue
+        if len(word) >= len(best):
+            continue
+        old_axis = {new: old for old, new in enumerate(axes)}
+        candidate = tuple(Move(old_axis[m.axis], m.layer, m.amount) for m in word)
+        replay = cube.entered()
+        for move in candidate:
+            if cancel and cancel():
+                raise InterruptedError()
+            replay.apply_move(move)
+        if replay.is_solved():
+            best = candidate
+    return best
+
+
+def _solve_starminx(cube,cancel=None,progress=None):
     from solver.expanded_polyhedra import validate_expanded
-    from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word
+    from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word,costed_cycle_word
     from solver.nxn_orbits import three_cycles
     def check():
         if cancel and cancel():raise InterruptedError()
@@ -50,8 +86,9 @@ def solve_starminx(cube,cancel=None,progress=None):
         position=g.stickers[labels[g.pieces[home][0]]].piece
         destination[local[position]]=local[home]
     if three_cycles(destination):
-        transports=Transports(work,orbit,base,cancel,both_directions=True)
+        transports=Transports(work,orbit,base,cancel,both_directions=True,primitive=primitive)
         word=orbit_word(transports,orbit,destination,primitive,solution,search_budget=.15)
+        word=costed_cycle_word(transports,orbit,destination,primitive,word,solution)
         word=color_orbit_word(work,transports,orbit,primitive,word,solution)
         for move in word:check();work.apply_move(move)
         solution.extend(word)

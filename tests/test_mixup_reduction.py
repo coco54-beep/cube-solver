@@ -43,6 +43,146 @@ def test_adjacent_span_is_one_move_and_checkpoint_roundtrips():
         cube.proposed(MixupSliceMove(1,0,2,(0,2)))
 
 
+def test_batched_344_shape_transitions_match_stepwise_legal_search():
+    import numpy as np
+    from solver.mixup_344_shape import cut, expand, invert, tables
+
+    search = tables()
+    cube = search.model.cube
+    source = cube.clone().apply_moves(invert(search.exits[0]))
+    frames = source.frames
+    features = search.model.state_features(frames)
+    assert features.bad == 1
+    motifs = tuple(search.index)[::17]
+    for coarse, limit in ((True, 96), (False, 480)):
+        index = search.coarse_index if coarse else search.index
+        ids, first, count = np.unique(np.concatenate([index[s] for s in motifs if s in index]),
+                                      return_index=True, return_counts=True)
+        rank = np.lexsort((first, -search.gains[ids], search.word_sizes[ids], -count,
+                           search.motif_sizes[ids] - 2 * count))
+        expected = ids[rank[:limit]].tolist()
+        if not coarse:
+            by_word = {}
+            for i in expected:
+                by_word.setdefault(search.rules[i], i)
+            expected = list(by_word.values())[:180]
+        assert search.shortlist(motifs, coarse) == expected
+
+    last = cut(search.exits[0][0])
+    direct = list(search.model.children(frames, features, last=last, complete=True))
+    # Repair words are emitted first and can also contain a single turn.
+    actual = [(tuple(child.tolist()), word[0]) for child, word, *_ in
+              search.repair_candidates(frames, last, False) if len(word) == 1]
+    assert direct and actual[-len(direct):] == direct
+
+    def stepwise():
+        for index, word in enumerate(search.words):
+            work = frames, features
+            for move in word:
+                work = search.model.apply(*work, move)
+                if work is None:
+                    break
+            if work is not None and work[1].bad == 1:
+                yield index, work[0]
+
+    costs = np.zeros_like(search.penalties)
+    batches = expand(search, np.asarray([frames], dtype=np.uint8), np.asarray([-1]), costs, lambda: None)
+    # Use the same scalar action ordering in the production generation.
+    emitted = [(int(action), tuple(child.tolist())) for _, actions, states, *_ in batches
+               for action, child in zip(actions, states)]
+    assert emitted == list(stepwise())
+
+
+def test_344_layout_ranking_counts_real_panels_in_each_composite_slot():
+    import numpy as np
+    from solver.mixup_344_layout import _rank_flat
+    from solver.mixup_344_shape import tables
+    from solver.mixup_group import load_group
+    from solver.mixup_reduction import composite_counts
+
+    search = tables()
+    group = load_group('mixup_plus_333')
+    source = search.model.cube
+    reference = composite_counts(source, group)
+    cube = source.clone()
+    rng = random.Random(344)
+    for trial in range(12):
+        if trial:
+            features = search.model.state_features(cube.frames)
+            children = list(search.model.children(cube.frames, features, complete=True, amounts=(2, 4, 6)))
+            _, move = rng.choice(children)
+            cube.apply_move(move)
+        shapes = search.shapes[search.homes, cube.frames]
+        try:
+            observed = composite_counts(cube, group)
+        except ValueError:
+            continue
+        imbalance, misplaced = _rank_flat(np.asarray([shapes]))
+        assert imbalance.tolist() == [sum(a != b for a, b in zip(sorted(observed), sorted(reference)))]
+        assert misplaced.tolist() == [sum(a != b for a, b in zip(observed, reference))]
+
+
+def test_344_regrip_stage_survives_cancellation(monkeypatch):
+    from solver import mixup_344_shape as shape
+    from solver.mixup import solve_mixup
+    from solver.search_resume import stage
+
+    model = shape.tables().model
+    repair = shape.tables().exits[0]
+    cube = model.cube.clone().apply_moves(shape.invert(repair))
+    assert cube.history and cube._history_snapshot == cube.frames
+    monkeypatch.setattr(shape, 'restore_adaptive', lambda state, *args, **kwargs: ((), state, False))
+    attempts = []
+
+    def regrip(source, cancel):
+        attempts.append(source.frames)
+        if len(attempts) == 1:
+            raise InterruptedError()
+        return repair, source.clone().apply_moves(repair), True
+
+    monkeypatch.setattr(shape, 'restore_regripped', regrip)
+    with pytest.raises(InterruptedError):
+        solve_mixup(cube)
+    key = ('mixup-fast-reduction-v2', cube.puzzle_kind, cube.frames)
+    assert stage(key)[0] == 'regrip344'
+    result = solve_mixup(cube)
+    assert result.success and cube.clone().apply_moves(result.moves).is_solved()
+    assert attempts == [cube.frames, cube.frames]
+    assert stage(key) is None
+
+
+def test_shortcuts_preserve_full_mixup_pose():
+    from solver.mixup_group import shorten_shape_word
+
+    cube = MixupCube('mixup_plus_344')
+    model = geometry(cube.puzzle_kind)
+    outer = Move(0, 0, 2)
+    other = Move(0, len(model.cuts[0]), 2)
+    word = (outer, other, outer.inverse(8), other.inverse(8)) * 8 + (other,)
+    before = cube.frames
+    expected = cube.clone().apply_moves(word)
+    shorter = shorten_shape_word(cube, word, seconds=5.)
+    assert len(shorter) < len(word)
+    assert cube.clone().apply_moves(shorter).frames == expected.frames
+    assert cube.frames == before
+
+
+def test_shortened_mixup_stages_reorient_subsequent_turns():
+    from solver.mixup_shortcuts import shorten_stages
+
+    cube = MixupCube('mixup_plus_344')
+    regrip = MixupSliceMove(0, 0, 2, (0, 1, 2))
+    turns = tuple(move for token in ('R', 'U', 'F') * 6 for move in translate_token(cube, token, 3))
+    first = (regrip,) + turns
+    second = tuple(move.inverse(8) for move in reversed(turns))
+    assert cube.clone().apply_moves(first + second).is_solved()
+    prefix, tail = shorten_stages(cube, (first, second), seconds=5.)
+    assert prefix and tail and len(prefix + tail) < len(first + second)
+    restored_shape = cube.clone().apply_moves(prefix)
+    assert not project_cube(restored_shape).is_solved()
+    assert restored_shape.apply_moves(tail).is_solved()
+
+
 def test_wide_and_whole_tokens_use_simultaneous_layers():
     cube=MixupCube('mixup_344')
     for token in ('r','u',"x'",'y2'):
@@ -102,6 +242,74 @@ def test_reduction_limit_keeps_partial_moves_for_layout_repair(monkeypatch):
     assert cube.is_solved()
 
 
+def test_cancelled_geometry_resumes_from_last_verified_pose(monkeypatch):
+    from solver import mixup_reduction
+    from solver.mixup import solve_mixup
+    from solver.search_resume import stage
+
+    kind = 'mixup_plus_344'
+    tilted = MixupCube(kind).apply_moves((Move(0, 1, 1),))
+    source = MixupCube(kind, tilted.frames)
+    setup = Move(1, 0, 2)
+    saved = source.clone().apply_moves((setup,))
+    key = ('mixup-fast-reduction-v2', kind, source.frames)
+    calls = 0
+
+    def reduce(cube, cancel, seconds, checkpoint):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            assert cube.frames == source.frames
+            checkpoint((setup,), saved.frames)
+            raise InterruptedError()
+        assert cube.frames == saved.frames
+        word = (setup.inverse(8), Move(0, 1, 7))
+        return word, cube.clone().apply_moves(word), 1
+
+    monkeypatch.setattr(mixup_reduction, 'greedy_geometry', reduce)
+    stage(key, remove=True)
+    try:
+        with pytest.raises(InterruptedError):
+            solve_mixup(source)
+        phase, elapsed, *prefix = stage(key)
+        assert phase == 'geometry' and elapsed >= 0 and prefix == [setup]
+        result = solve_mixup(source)
+        assert result.success and source.clone().apply_moves(result.moves).is_solved()
+        assert not source.history and stage(key) is None
+        assert calls == 2
+    finally:
+        stage(key, remove=True)
+
+
+def test_retry_after_geometry_budget_moves_to_layout(monkeypatch):
+    from solver import mixup_reduction
+    from solver.mixup import solve_mixup
+    from solver.search_resume import stage
+
+    kind = 'mixup_plus_344'
+    tilt = Move(0, 1, 1)
+    tilted = MixupCube(kind).apply_moves((tilt,))
+    source = MixupCube(kind, tilted.frames)
+    key = ('mixup-fast-reduction-v2', kind, source.frames)
+
+    def unexpected_geometry(*args, **kwargs):
+        pytest.fail('Geometry search already used its full allocation')
+
+    def repair_layout(cube, cancel):
+        path = (tilt.inverse(8),)
+        return path, cube.clone().apply_moves(path), 1
+
+    monkeypatch.setattr(mixup_reduction, 'greedy_geometry', unexpected_geometry)
+    monkeypatch.setattr(mixup_reduction, 'restore_composite_layout', repair_layout)
+    stage(key, ('geometry', 121.))
+    try:
+        result = solve_mixup(source)
+        assert result.success and source.clone().apply_moves(result.moves).is_solved()
+        assert stage(key) is None
+    finally:
+        stage(key, remove=True)
+
+
 def test_centre_swap_is_not_a_spatially_rotated_3x3_handoff():
     from cube.colors import DEFAULT_COLORS
     from solver.mixup import FACES,valid_center_frame
@@ -142,3 +350,23 @@ def test_plus_manual_regressions_need_no_scramble_path(kind,seed,directory):
     assert cube.frames==before
     cube.apply_moves(result.moves)
     assert result.success and cube.is_solved()
+
+
+def test_deformed_mixup_344_observation_reaches_a_verified_solution():
+    from time import monotonic
+
+    from cube.articulated_observation import ObservationDraft, match_observations
+    from solver.mixup import solve_mixup
+
+    fixture = (Path(__file__).resolve().parents[1] / 'reports/optimization/2026-12-01'
+               / 'mixup-344/mixup_plus_344-20261102-30.json')
+    observation = json.loads(fixture.read_text(encoding='utf-8'))
+    cube = match_observations(ObservationDraft(observation['kind'], observation['observations']),
+                              seconds=20.).cube
+    assert not cube.history
+    original = cube.frames
+    deadline = monotonic() + 90.
+    result = solve_mixup(cube, cancel=lambda: monotonic() >= deadline)
+    assert result.success and cube.frames == original
+    assert cube.clone().apply_moves(result.moves).is_solved()
+    assert len(result.moves) <= 780

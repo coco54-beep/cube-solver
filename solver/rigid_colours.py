@@ -10,11 +10,13 @@ from solver.polyhedral import simplify,inverse_word
 
 
 class MaterialSolver:
-    def __init__(self,factory,aligned,generators,source_key,expand,observed_colors,asset,complete_group=True):
+    def __init__(self,factory,aligned,generators,source_key,expand,observed_colors,asset,complete_group=True,
+                 *, physical_leaf_costs=False):
         self.factory=factory;self.aligned=aligned;self.generators=generators
         self.source_key=source_key;self.expand=expand;self.observed_colors=observed_colors
         self.asset=Path(__file__).resolve().parent/'data'/asset
         self.complete_group=complete_group
+        self.physical_leaf_costs=physical_leaf_costs
 
     @lru_cache(maxsize=8)
     def data(self):
@@ -30,17 +32,19 @@ class MaterialSolver:
         from solver.polyhedral import apply_word
         allowed={s for row in data.get('leaf_stages',()) for s in row['slots']}
         for row in data.get('leaf_stages',()):
-            slots=tuple(row['slots']);covered.extend(slots);word=tuple(Move(*m) for m in row['word'])
+            slots=tuple(row['slots']);covered.extend(slots)
             if len(set(slots))!=len(slots) or any(len(cube.geometry.pieces[cube.geometry.stickers[s].piece])!=1 for s in slots):
                 raise ValueError('Invalid singleton stage')
             counts=Counter(cube.geometry.stickers[s].face for s in slots)
             if min(counts.values())<2:raise ValueError('Singleton stage has no same-colour parity spare')
-            action=apply_word(cube.geometry,word);trip=tuple(row['base'])
-            if (len(set(trip))!=3 or not set(trip)<=set(slots)
-                    or {s for s in slots if action[s]!=s}!=set(trip)
-                    or any(action[s]!=s for s in range(n) if s not in allowed)
-                    or any(action[a]!=b for a,b in zip(trip,trip[1:]+trip[:1]))):
-                raise ValueError('Material stage does not preserve completed orbits')
+            for formula in (row, *row.get('alternates', ())):
+                word=tuple(Move(*m) for m in formula['word'])
+                action=apply_word(cube.geometry,word);trip=tuple(formula['base'])
+                if (len(set(trip))!=3 or not set(trip)<=set(slots)
+                        or {s for s in slots if action[s]!=s}!=set(trip)
+                        or any(action[s]!=s for s in range(n) if s not in allowed)
+                        or any(action[a]!=b for a,b in zip(trip,trip[1:]+trip[:1]))):
+                    raise ValueError('Material stage does not preserve completed orbits')
             if row.get('coverage')!=len(slots)*(len(slots)-1)*(len(slots)-2)//3:
                 raise ValueError('Material stage has no complete triple certificate')
             if any(set(action[s] for s in slots)!=set(slots) for action,w in self.generators()):
@@ -153,9 +157,19 @@ class MaterialSolver:
             orbit=tuple(g.stickers[s].piece for s in slots);base=tuple(g.stickers[s].piece for s in row['base'])
             primitive=tuple(Move(*m) for m in row['word'])
             def stop():guard();return False
-            transport=Transports(cube,orbit,base,stop,both_directions=True)
+            if self.physical_leaf_costs:
+                from solver.weighted_cycle_transport import WeightedCycleTransport
+                roots = [(tuple(g.stickers[s].piece for s in option['base']),
+                          tuple(Move(*m) for m in option['word']))
+                         for option in row.get('alternates', ())]
+                transport=WeightedCycleTransport(cube,orbit,base,primitive,
+                                                 lambda word:len(self.expand(word)),stop,roots=roots)
+            else:
+                transport=Transports(cube,orbit,base,stop,both_directions=True)
             word=orbit_word(transport,orbit,destination,primitive,result,search_budget=.02)
-            word=color_orbit_word(cube,transport,orbit,primitive,word,result,budget=.03)
+            protected = tuple(s for s in range(len(cube.colors)) if s not in allowed)
+            word=color_orbit_word(cube,transport,orbit,primitive,word,result,budget=.03,
+                                  protected=protected if self.physical_leaf_costs else None)
             before=tuple(cube.colors)
             for move in word:guard();cube.apply_move(move)
             if (any(cube.colors[s]!=g.stickers[s].face for s in slots)

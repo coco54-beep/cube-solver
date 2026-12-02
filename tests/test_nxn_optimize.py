@@ -72,6 +72,42 @@ def test_compression_merges_axes_after_nested_cancellation():
     assert cubies_to_facelets(cube.cubies, 6) == cubies_to_facelets(other.cubies, 6)
 
 
+@pytest.mark.parametrize('n', [14, 15])
+def test_native_inner_turns_keep_physical_state_and_reverse_in_playback(n):
+    from cube.coordinates import coord_values
+    from cube.ghost import inverse_move
+    from renderer.turn import decompose_move
+
+    layers = coord_values(n)[1:-1]
+    atoms = [(face, layer, count) for face in 'RULDFB'
+             for layer in (layers[0], layers[1], layers[-1])
+             for count in (1, 2, 3)]
+    atoms += [('R', layers[0], 1), ('R', layers[1], 1)]
+    for atom in atoms:
+        cube = CubeN.solved(n)
+        other = cube.clone()
+        token, = orbit.expand([atom], n, inner_turns=True)
+        step, = decompose_move(token, n)
+        assert step.layers == (atom[1],)
+        cube.apply_move(token)
+        other.apply_moves(orbit.expand([atom], n))
+        assert cube.cubies == other.cubies
+        cube.apply_move(inverse_move(token))
+        assert cube.cubies == CubeN.solved(n).cubies
+
+    rng = random.Random(20261130)
+    rng.shuffle(atoms)
+    atoms += [('R', layers[0], 1), ('R', layers[1], 1)]
+    native = orbit.expand(atoms, n, inner_turns=True)
+    compact = _compress(native, n, inner_turns=True)
+    cube = CubeN.solved(n)
+    other = cube.clone()
+    cube.apply_moves(orbit.expand(atoms, n))
+    other.apply_moves(compact)
+    assert cube.cubies == other.cubies
+    assert len(compact) < len(native)
+
+
 def test_entered_state_solves_without_home_labels_and_can_cancel():
     from scripts.audit_solvers import make_sample
     cube, _ = make_sample('cube', 7, 20261012, cover=True)
@@ -85,3 +121,47 @@ def test_entered_state_solves_without_home_labels_and_can_cancel():
         def is_set(self):
             return True
     assert not solve_nxn(cube, cancel_event=Cancelled()).success
+
+
+@pytest.mark.parametrize('n', [14, 17])
+def test_shared_centre_commutator_replays_the_same_independent_cycles(n):
+    from itertools import product
+    from cube.coordinates import coord_values, get_d_maxc
+    from solver.nxn_center_batches import _commutator
+
+    a, b, c, d = coord_values(n)[1:5]
+    maximum = get_d_maxc(n)[1]
+    together = _commutator('R', (a, b), (c, d), 'U', maximum, 1, 3, False)
+    separate = [atom for left, right in product((a, b), (c, d))
+                for atom in _commutator('R', (left,), (right,), 'U', maximum, 1, 3, False)]
+    compact = lambda atoms: _compress(orbit.expand(atoms, n, inner_turns=True), n, inner_turns=True)
+    batched, individual = compact(together), compact(separate)
+    assert len(batched) < len(individual)
+    cube = CubeN.solved(n)
+    shared, reference = cube.clone(), cube.clone()
+    shared.apply_moves(batched)
+    reference.apply_moves(individual)
+    assert shared.cubies == reference.cubies
+    assert all(shared.cubies[p] == piece for p, piece in cube.cubies.items()
+               if len(piece.stickers) != 1)
+
+
+def test_batch_preparation_uses_visible_centres_and_preserves_the_entered_state():
+    from scripts.audit_solvers import make_sample
+    from solver.nxn_center_batches import prepare_centres
+
+    cube, _ = make_sample('cube', 17, 20261130, cover=True)
+    snapshot = cube.clone()
+    solved = CubeN.solved(17)
+
+    def wrong_centres(work):
+        return sum(piece.stickers != work.cubies[p].stickers
+                   for p, piece in solved.cubies.items() if len(piece.stickers) == 1)
+
+    moves, work = prepare_centres(cube, lambda: None)
+    assert moves and wrong_centres(work) < wrong_centres(cube)
+    assert cube.cubies == snapshot.cubies
+    snapshot.apply_moves(moves)
+    assert snapshot.cubies == work.cubies
+    assert all(work.cubies[p] == piece for p, piece in cube.cubies.items()
+               if len(piece.stickers) != 1)

@@ -22,9 +22,22 @@ def cuts(kind):
 def normals(kind):return CUBE if kind=='clover' else DODECA
 
 
+@lru_cache(maxsize=2)
 def fingerprint(kind):
     import hashlib
-    return hashlib.sha256(repr((cuts(kind),layout(kind)[0],layout(kind)[2])).encode('ascii')).hexdigest()
+
+    # Android and Windows can differ by a few ulps in trigonometric results.
+    # Keep panel ordering (the skin indexes it) but discard that roundoff.
+    def quantize(value):
+        return round(value * 100_000_000)
+
+    def point(coords):
+        return tuple(map(quantize, coords))
+
+    masks, _, panels = layout(kind)
+    cut_keys = tuple((point(cut.centre), quantize(cut.radius)) for cut in cuts(kind))
+    panel_keys = tuple((home, face, tuple(map(point, polygon))) for home, face, polygon in panels)
+    return hashlib.sha256(repr((cut_keys, masks, panel_keys)).encode('ascii')).hexdigest()
 
 
 @lru_cache(maxsize=2)

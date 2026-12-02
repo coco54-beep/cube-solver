@@ -1,9 +1,15 @@
 from functools import lru_cache
+import logging
+import struct
+import zlib
 from cube.edge_jumbling import layout
 from renderer.twins_view import material_surfaces
 from renderer.comet_view import CometView
 from renderer.copter_view import CopterTwistView
 from renderer.polyhedral_view import CUBE_PALETTE,PALETTE
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class EdgeJumblingView(CometView):
@@ -37,9 +43,22 @@ def spherical_surfaces(kind):
 @lru_cache(maxsize=2)
 def spherical_skin(kind):
     from types import SimpleNamespace
-    from cube.spherical_jumbling import layout,fingerprint
+    from cube.polyhedral import triangulate
+    from cube.spherical_jumbling import layout,fingerprint,normals
     from renderer.flower_copter_view import load_skin_data
-    return load_skin_data(SimpleNamespace(fingerprint=lambda:fingerprint(kind),structure=lambda:layout(kind)),kind+'_jumbling_skin.bin')
+
+    profile = SimpleNamespace(fingerprint=lambda: fingerprint(kind), structure=lambda: layout(kind))
+    try:
+        return load_skin_data(profile, kind + '_jumbling_skin.bin')
+    except (OSError, ValueError, IndexError, KeyError, TypeError, struct.error, zlib.error):
+        _LOG.warning('Using outer shell for %s because its display mesh could not load', kind, exc_info=True)
+    masks, _, panels = layout(kind)
+    rows = [[] for _ in masks]
+    face_normals = normals(kind)
+    for slot, (home, face, polygon) in enumerate(panels):
+        normal = face_normals[face]
+        rows[home].extend((triangle, normal, slot) for triangle in triangulate(polygon, normal))
+    return tuple(map(tuple, rows)), tuple((-1,) * len(row) for row in rows)
 
 
 @lru_cache(maxsize=4096)

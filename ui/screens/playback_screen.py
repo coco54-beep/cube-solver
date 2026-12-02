@@ -11,6 +11,8 @@ from kivy.uix.screenmanager import Screen
 from kivy.uix.slider import Slider
 
 from app.i18n import tr
+from cube.coordinates import coord_values
+from cube.cube_n import CubeN
 from renderer.mastermorphix_view import cube_view_for, cube_view_class_for
 from renderer.turn import decompose_move
 from renderer.camera_follow import follow_turn, layer_target, cancel_follow, reset_camera_view
@@ -358,8 +360,16 @@ class PlaybackScreen(Screen):
         if move.startswith('@'):
             from cube.ghost import custom_move
             kind, index, angle = custom_move(move)
-            move = (tr('ghost.layer_angle', layer=index+1, angle=f'{angle:g}') if kind == 'phase'
-                    else tr('ghost.body') if kind == 'band' else tr('ghost.floppy_turn', face=index+1))
+            if kind == 'band' and (type(self._work) is CubeN or getattr(self._work, 'supports_inner_bands', False)):
+                axis, coordinates = index
+                values = coord_values(self._work.n)[::-1]
+                layers = sorted(values.index(value) + 1 for value in coordinates)
+                selection = ','.join(str(layer) for layer in layers)
+                suffix = '2' if abs(angle) == 180 else "'" if angle > 0 else ''
+                move = f"{'RUF'[axis]}[{selection}]{suffix}"
+            else:
+                move = (tr('ghost.layer_angle', layer=index+1, angle=f'{angle:g}') if kind == 'phase'
+                        else tr('ghost.body') if kind == 'band' else tr('ghost.floppy_turn', face=index+1))
         result = getattr(_app(), "solve_result", None)
         failed = result is not None and not result.success
         self.lbl_stage.text = result.message if failed else tr("playback.current", move=move)

@@ -21,6 +21,7 @@ from cube.coordinates import (
     FACE_NORMALS,
     TURNS,
     WHOLE_CUBE,
+    coord_values,
     layer_values,
 )
 from cube.notation import parse_move_full
@@ -96,6 +97,7 @@ class BaseCube:
     """魔方逻辑状态基类。"""
 
     size: int = 3
+    supports_inner_bands = False
 
     def __init__(self, cubies: Dict[Coord, Cubie]):
         self.cubies = cubies  # 以当前 pos 为键
@@ -141,9 +143,21 @@ class BaseCube:
     def apply_move(self, move_str: str) -> None:
         """应用单个动作（字符串），就地更新状态。
 
-        识别物理中央切片 M/E/S（只转坐标 0 平面上的可动块，固定面心不动），
-        其余动作走面/宽/整机转动解析。
+        支持面转、宽层转、整机转动及物理中央切片 M/E/S。
+        普通四阶、五阶还支持独立的非中央内层转动。
         """
+        if self.supports_inner_bands and move_str.startswith('@B'):
+            from cube.ghost import custom_move
+
+            _, (axis, layers), angle = custom_move(move_str)
+            selected = set(layers)
+            inner = set(coord_values(self.n)[1:-1]) - {0}
+            if not selected <= inner:
+                raise ValueError(f'Invalid inner-layer move: {move_str!r}')
+            face = ('LDB' if angle > 0 else 'RUF')[axis]
+            for _ in range(int(abs(angle) / 90)):
+                self._rotate_layers(axis, selected, TURNS[face])
+            return
         if move_str and move_str[0] in ("M", "E", "S"):
             from cube.middle_slice import slice_turns
             axis, turns = slice_turns(move_str)
@@ -166,12 +180,14 @@ class BaseCube:
             self._rotate_all(rot)
             return
 
-        n_axis, n_sign = FACE_AXIS_SIGN[label]
-        rot = TURNS[label]
+        n_axis, _ = FACE_AXIS_SIGN[label]
         layer_set = set(layer_values(self.n, label, layers=layers))
+        self._rotate_layers(n_axis, layer_set, TURNS[label])
+
+    def _rotate_layers(self, axis, layers, rot) -> None:
         new_cubies: Dict[Coord, Cubie] = {}
         for c in self.cubies.values():
-            if c.pos[n_axis] in layer_set:
+            if c.pos[axis] in layers:
                 c = c.clone()
                 c.pos = rot(*c.pos)
                 c.stickers = {rot(*d): col for d, col in c.stickers.items()}

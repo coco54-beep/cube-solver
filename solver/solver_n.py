@@ -5,11 +5,13 @@ commutators, and independent center orbits are sorted last. Solutions are
 replayed on the original input before being returned to the UI.
 """
 import time
+from itertools import groupby, islice
 
 from cube.colors import DEFAULT_COLORS
 from cube.coordinates import get_d_maxc, FACE_NORMALS, FACE_AXIS_SIGN, coord_values, layer_values
 from cube.cubie_model import Cubie
 from cube.cube3 import Cube3
+from cube.cube_n import CubeN
 from cube.conversion import cubies_to_facelets
 from solver.result import SolveResult, SolveStage
 from solver import nxn_orbits as orbit
@@ -79,35 +81,40 @@ def inspect_state(cube):
     return work, wings, centers
 
 
-def _compress(moves, n):
+def _compress(moves, n, *, inner_turns=False):
     # Removing a zero-turn axis block can bring two earlier blocks together.
     # Repeat until no further player moves disappear (strictly decreasing).
     current = list(moves)
     while True:
-        compact = _compress_pass(current, n)
+        compact = _compress_pass(current, n, inner_turns=inner_turns)
         if len(compact) == len(current):
             return compact
         current = compact
 
 
-def _compress_pass(moves, n):
+def _compress_pass(moves, n, *, inner_turns=False):
     from cube.notation import parse_move_full
+    if inner_turns:
+        from cube.ghost import band_token, custom_move
     result = []
     block_axis = None
     block = []
     values = sorted(coord_values(n), reverse=True)
     value_index = {value: i for i, value in enumerate(values)}
+    suffix = {1: "", 2: "2", 3: "'"}
+
+    def face_token(label, width, count):
+        return (str(width) if width > 1 else '') + label + suffix[count]
 
     def flush():
         nonlocal block_axis, block
         if not block:
             return
         turns = [0] * n
-        for face, layers, count in block:
-            _, sign = FACE_AXIS_SIGN[face]
-            for value in layer_values(n, face, layers=layers):
+        for layers, count, _ in block:
+            for value in layers:
                 index = value_index[value]
-                turns[index] = (turns[index] + sign * count) % 4
+                turns[index] = (turns[index] + count) % 4
 
         # Same-axis layers commute. Encode the per-slice turn vector from both
         # outer faces and keep whichever direction needs fewer visible turns.
@@ -141,20 +148,33 @@ def _compress_pass(moves, n):
 
         encoded = []
         for ops in alternatives:
-            tokens = []
-            for (label, width), count in sorted(ops.items()):
-                if count:
-                    prefix = str(width) if width > 1 else ""
-                    suffix = {1: "", 2: "2", 3: "'"}[count]
-                    tokens.append(prefix + label + suffix)
-            encoded.append(tokens)
+            encoded.append([face_token(label, width, count)
+                            for (label, width), count in sorted(ops.items()) if count])
+        if inner_turns:
+            intervals = []
+            for count, group in groupby(range(n), key=turns.__getitem__):
+                if not count:
+                    continue
+                layers = list(group)
+                if len(layers) == n:
+                    break
+                if layers[0] == 0:
+                    intervals.append(face_token(face, len(layers), count))
+                elif layers[-1] == n - 1:
+                    intervals.append(face_token(opposite, len(layers), (-count) % 4))
+                else:
+                    coordinates = tuple(values[i] for i in layers)
+                    if 0 in coordinates:
+                        break
+                    intervals.append(band_token(block_axis, coordinates,
+                                                {1: -90, 2: 180, 3: 90}[count]))
+            else:
+                encoded.append(intervals)
         compact = min(encoded, key=len)
         if len(compact) < len(block):
             result.extend(compact)
         else:
-            result.extend((str(width) if width > 1 else "") + face
-                          + {1: "", 2: "2", 3: "'"}[count]
-                          for face, width, count in block)
+            result.extend(token for _, _, token in block)
         block_axis, block = None, []
 
     for move in moves:
@@ -164,32 +184,40 @@ def _compress_pass(moves, n):
             flush()
             result.append(move)
             continue
-        face, layers, count = parse_move_full(move)
-        if face not in FACE_AXIS_SIGN:
-            flush()
-            result.append(move)
-            continue
-        axis = FACE_AXIS_SIGN[face][0]
+        if inner_turns and move.startswith('@B'):
+            _, (axis, layers), angle = custom_move(move)
+            entry = layers, int(-angle / 90), move
+        else:
+            face, width, count = parse_move_full(move)
+            if face not in FACE_AXIS_SIGN:
+                flush()
+                result.append(move)
+                continue
+            axis, sign = FACE_AXIS_SIGN[face]
+            entry = layer_values(n, face, layers=width), sign * count, face_token(face, width, count)
         if block_axis is not None and axis != block_axis:
             flush()
         block_axis = axis
-        block.append((face, layers, count))
+        block.append(entry)
     flush()
     return result
 
 
-def solve_nxn(cube, cancel_event=None, progress_callback=None, optimize_shapes=True):
+def solve_nxn(cube, cancel_event=None, progress_callback=None, optimize_shapes=True, *, direct_inner_turns=False):
     # Shape puzzles use the same core/wing prefix for both centre plans.
     # Compare the two centre suffixes inside one solve instead of solving the
     # whole puzzle twice.
     return _solve_nxn(cube, cancel_event, progress_callback,
-                      compare_shape_centers=optimize_shapes)
+                      compare_shape_centers=optimize_shapes, direct_inner_turns=direct_inner_turns)
 
 
 def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_centers=False,
-               compare_shape_centers=False):
+               compare_shape_centers=False, *, direct_inner_turns=False):
     started = time.perf_counter()
     all_moves, stages = [], []
+    batch_centers = type(cube) is CubeN and cube.n >= 14
+    inner_turns = batch_centers or direct_inner_turns
+    centre_candidates = None
 
     def cancel():
         if cancel_event is not None and cancel_event.is_set():
@@ -201,8 +229,12 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
             progress_callback({"stage": "nxn", "progress": progress,
                                "label": tr(key, **values)})
 
+    def player_moves(atoms):
+        return _compress(orbit.expand(atoms, work.n, inner_turns=inner_turns), work.n,
+                         inner_turns=inner_turns)
+
     def apply(atoms):
-        moves = _compress(orbit.expand(atoms, work.n), work.n)
+        moves = player_moves(atoms)
         for move in moves:
             cancel()
             work.apply_move(move)
@@ -233,6 +265,9 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
             work.apply_move(move)
         all_moves.extend(core.moves)
         stages.append(SolveStage("nxn_core", "nxn.solving.core", core.moves))
+        wing_backup = None
+        alternate_wings = None
+        joint_wings = []
         for k, positions in enumerate(wings):
             cancel()
             emit("nxn.solving.wings", .12 + .38 * k / max(1, len(wings)),
@@ -249,7 +284,41 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
                 base, start = orbit.primitive(work.n, positions, True, cancel)
                 if getattr(work, "puzzle_kind", None) is None:
                     from solver.nxn_optimize import wing_atoms
-                    algorithms = wing_atoms(work.n, positions, base, start, targets, cancel)
+                    algorithms = wing_atoms(work.n, positions, base, start, targets, cancel,
+                                            inner_turns=inner_turns)
+                    if direct_inner_turns and work.n == 5:
+                        from solver.nxn_optimize import short_wing_plan, wing_followups5
+                        prior = list(algorithms)
+                        fallback = [atom for word in prior for atom in word]
+                        plan = short_wing_plan(work.n, positions, base, start, perm, fallback, cancel)
+                        other = short_wing_plan(work.n, positions, base, start, perm, fallback, cancel,
+                                                reverse_ties=True)
+                        # Reserve the extra search for substantial wing reductions.
+                        if len(plan) >= 36:
+                            followups = wing_followups5(work, positions, centers, base, start, perm,
+                                                       (fallback, plan, other), cancel)
+                            for trial_work, trial_moves in islice(followups, 3):
+                                wing_stage = SolveStage('nxn_wings', 'nxn.solving.wings',
+                                                        all_moves[before:] + trial_moves)
+                                joint_wings.append((trial_work, all_moves + trial_moves,
+                                                    stages + [wing_stage]))
+                        algorithms = prior
+                        if plan != fallback:
+                            prior_work = work.clone()
+                            prior_moves = [move for word in prior for move in player_moves(word)]
+                            prior_work.apply_moves(prior_moves)
+                            prior_stage = SolveStage('nxn_wings', 'nxn.solving.wings',
+                                                     all_moves[before:] + prior_moves)
+                            wing_backup = prior_work, all_moves + prior_moves, stages + [prior_stage]
+                            algorithms = [plan]
+                        if other != plan and other != fallback:
+                            other_work = work.clone()
+                            other_moves = player_moves(other)
+                            other_work.apply_moves(other_moves)
+                            if orbit.wing_permutation(other_work, positions) == list(range(len(positions))):
+                                other_stage = SolveStage('nxn_wings', 'nxn.solving.wings',
+                                                         all_moves[before:] + other_moves)
+                                alternate_wings = other_work, all_moves + other_moves, stages + [other_stage]
                 else:
                     algorithms = orbit.conjugates(work.n, positions, base, start, targets, cancel)
                 for atoms in algorithms:
@@ -301,23 +370,86 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
             # Orbit-local savings can lose cancellations at stage boundaries.
             # Compare the complete centre suffix from the same core/wing state.
             from solver.nxn_optimize import center_atoms
-            alternate_work=work.clone()
+            alternate_work=None if inner_turns else work.clone()
             alternate_moves=list(all_moves)
             alternate_stages=list(stages)
+            batches = []
+            def prepare_batches(wing_work, prefix, prefix_stages):
+                try:
+                    if batch_centers:
+                        from solver.nxn_center_batches import prepare_centres
+                        preparations = [prepare_centres(wing_work, cancel)]
+                    else:
+                        from solver.nxn_optimize import prepare_centres5
+                        preparations = list(prepare_centres5(wing_work, centers, cancel))
+                except (ImportError, ValueError):
+                    # Batch preparation is optional. The isolated formulas
+                    # still cover every case accepted by the colour solver.
+                    pass
+                else:
+                    for preparation, prepared in preparations:
+                        if preparation:
+                            batch_moves = prefix + preparation
+                            batch_stages = prefix_stages + [SolveStage('nxn_centers', 'nxn.solving.centers', preparation)]
+                            batches.append((prepared, batch_moves, batch_stages))
+
+            if batch_centers or (direct_inner_turns and work.n == 5):
+                prepare_batches(work, all_moves, stages)
+            if alternate_wings is not None:
+                # A comparable wing word may leave an easier centre position.
+                # Finish each reachable prefix before comparing total length.
+                prepare_batches(*alternate_wings)
+                batches.append(alternate_wings)
+            for trial in joint_wings:
+                prepare_batches(*trial)
+                batches.append(trial)
             for k,positions in enumerate(centers):
                 cancel()
                 emit('nxn.solving.centers',.5+.46*k/max(1,len(centers)),i=k+1,total=len(centers))
-                baseline,best=center_atoms(work,positions,cancel,return_options=True)
-                moves=apply(baseline)
+                baseline,best=center_atoms(work,positions,cancel,return_options=True,
+                                           inner_turns=inner_turns)
+                if inner_turns:
+                    # Isolated centre plans read disjoint groups. Build their
+                    # words from the shared state and replay only the chosen
+                    # complete candidate, with the others available to retry.
+                    moves=player_moves(baseline)
+                    all_moves.extend(moves)
+                else:
+                    moves=apply(baseline)
                 stages.append(SolveStage('nxn_centers','nxn.solving.centers',moves))
-                other=_compress(orbit.expand(best,work.n),work.n)
-                for move in other:
-                    cancel();alternate_work.apply_move(move)
+                other=player_moves(best)
+                if not inner_turns:
+                    for move in other:
+                        cancel();alternate_work.apply_move(move)
                 alternate_moves.extend(other)
                 alternate_stages.append(SolveStage('nxn_centers','nxn.solving.centers',other))
-            baseline_moves=_compress(all_moves,work.n)
-            alternate_moves=_compress(alternate_moves,work.n)
-            if alternate_work.is_solved() and len(alternate_moves)<len(baseline_moves):
+                for batch_work, batch_moves, batch_stages in batches:
+                    remaining = center_atoms(batch_work, positions, cancel, inner_turns=True,
+                                             weighted_labels=True)
+                    short = player_moves(remaining)
+                    batch_moves.extend(short)
+                    batch_stages.append(SolveStage('nxn_centers', 'nxn.solving.centers', short))
+            baseline_moves=_compress(all_moves,work.n,inner_turns=inner_turns)
+            alternate_moves=_compress(alternate_moves,work.n,inner_turns=inner_turns)
+            if inner_turns:
+                centre_candidates = [(baseline_moves, stages), (alternate_moves, alternate_stages)]
+                for _, batch_moves, batch_stages in batches:
+                    compact_batch = _compress(batch_moves, work.n, inner_turns=True)
+                    centre_candidates.append((compact_batch, batch_stages))
+                if wing_backup is not None:
+                    prior_work, prior_moves, prior_stages = wing_backup
+                    prior_options = [(prior_moves[:], prior_stages[:]), (prior_moves, prior_stages)]
+                    for positions in centers:
+                        options = center_atoms(prior_work, positions, cancel, return_options=True,
+                                               inner_turns=True)
+                        for (moves, route_stages), option in zip(prior_options, options):
+                            centre_moves = player_moves(option)
+                            moves.extend(centre_moves)
+                            route_stages.append(SolveStage('nxn_centers', 'nxn.solving.centers', centre_moves))
+                    centre_candidates.extend((_compress(moves, work.n, inner_turns=True), route_stages)
+                                             for moves, route_stages in prior_options)
+                centre_candidates.sort(key=lambda candidate: len(candidate[0]))
+            elif alternate_work.is_solved() and len(alternate_moves)<len(baseline_moves):
                 all_moves[:]=alternate_moves
                 stages[:]=alternate_stages
                 work=alternate_work
@@ -358,12 +490,19 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
                     # Keep the already verified baseline centres.
                     pass
         emit("nxn.solving.replay", .98)
-        moves = _compress(all_moves, work.n)
-        replay = cube.clone()
-        for move in moves:
-            cancel()
-            replay.apply_move(move)
-        if not work.is_solved() or not replay.is_solved():
+        if centre_candidates is None:
+            if not work.is_solved():
+                raise RuntimeError("nxn.error.replay")
+            centre_candidates = [(_compress(all_moves, work.n, inner_turns=inner_turns), stages)]
+        for moves, candidate_stages in centre_candidates:
+            replay = cube.clone()
+            for move in moves:
+                cancel()
+                replay.apply_move(move)
+            if replay.is_solved():
+                stages = candidate_stages
+                break
+        else:
             raise RuntimeError("nxn.error.replay")
         emit("nxn.solving.done", 1)
         return SolveResult(True, moves, "", int((time.perf_counter() - started) * 1000),

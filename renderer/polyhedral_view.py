@@ -13,7 +13,7 @@ from kivy.graphics.texture import Texture
 from kivy.uix.label import Label
 from kivy.uix.widget import Widget
 
-from cube.polyhedral import dot,cross,unit,mean,add,scale,rotate,key,body,body_faces,Move
+from cube.polyhedral import dot,cross,unit,mean,add,scale,rotate,key,body,body_faces,Move,turn_degrees
 from renderer.mat4 import Mat4
 from renderer.entry_style import UNENTERED,SEAM,SELECTION,stroke
 
@@ -445,11 +445,8 @@ class PolyhedralView(Widget):
             if whole_axis is not None:
                 axis, angle = whole_axis, math.radians(self._move.angle) * self._fraction
             else:
-                amount=self._move.amount
-                if amount>g.spec.turn_order/2:
-                    amount-=g.spec.turn_order
                 axis = g.spec.axes[self._move.axis]
-                angle=2*math.pi/g.spec.turn_order*amount*self._fraction
+                angle=math.radians(turn_degrees(self._move,g.spec.turn_order))*self._fraction
             turn=tuple(rotate(v,axis,angle)
                        for v in ((1,0,0),(0,1,0),(0,0,1)))
         def transform(p):

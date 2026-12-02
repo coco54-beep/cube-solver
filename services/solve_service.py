@@ -89,6 +89,7 @@ class SolveService:
                 raise InterruptedError()
             from cube.cube2 import Cube2
             from cube.cube3 import Cube3
+            from cube.cube4 import Cube4
             from cube.cube5 import Cube5
             from cube.bandaged_cube import BandagedCube
             from cube.polyhedral import PolyhedralPuzzle
@@ -206,16 +207,24 @@ class SolveService:
                 result = solve_3x3(facelets)
             elif isinstance(cube, Cube5):
                 from solver.solver5 import solve_5x5
-                result = solve_5x5(cube, cancel_event=cancel, progress_callback=cb)
+                result = solve_5x5(cube, cancel_event=cancel, progress_callback=cb,
+                                   inner_turns=type(cube) is Cube5)
             elif cube.n >= 6:
+                from cube.cube_n import CubeN
                 from solver.solver_n import solve_nxn
-                result = solve_nxn(cube, cancel_event=cancel, progress_callback=cb)
+                direct = (type(cube) is CubeN and 6 <= cube.n <= 13
+                          and getattr(cube, 'appearance_kind', None) is None)
+                result = solve_nxn(cube, cancel_event=cancel, progress_callback=cb,
+                                   direct_inner_turns=direct)
+                if direct and not result.success and not cancel.is_set():
+                    result = solve_nxn(cube, cancel_event=cancel, progress_callback=cb)
             else:
                 from solver.solver4 import solve_4x4
                 result = solve_4x4(
                     cube,
                     cancel_event=cancel,
                     progress_callback=cb,
+                    inner_turns=type(cube) is Cube4 and getattr(cube, 'appearance_kind', None) is None,
                 )
         except Exception as exc:  # 求解失败/取消
             result = _make_failure(exc)

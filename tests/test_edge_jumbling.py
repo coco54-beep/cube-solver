@@ -33,6 +33,62 @@ def test_cached_spherical_skin_preserves_every_painted_patch_and_exposed_plastic
     assert any(r[3] is None for r in rows)
 
 
+@pytest.mark.parametrize('kind', ('clover', 'mf8_bauhinia_minx'))
+def test_spherical_skin_loads_with_platform_trig_roundoff(kind, monkeypatch):
+    pytest.importorskip('kivy')
+    import math
+    from types import SimpleNamespace
+    from cube import curved_partition, spherical_jumbling
+    from renderer import edge_jumbling_view
+    from renderer.flower_copter_view import load_skin_data
+
+    def rounded_up(trig):
+        def result(*args):
+            value = trig(*args)
+            return math.nextafter(value, math.inf) if value else value
+        return result
+
+    caches = spherical_jumbling.layout, spherical_jumbling.fingerprint
+    original = spherical_jumbling.layout(kind)[2]
+    try:
+        with monkeypatch.context() as patch:
+            alternate_math = SimpleNamespace(**vars(math))
+            for name in ('sin', 'cos', 'atan2'):
+                setattr(alternate_math, name, rounded_up(getattr(math, name)))
+            patch.setattr(curved_partition, 'math', alternate_math)
+            for cache in caches:
+                cache.cache_clear()
+            layout = spherical_jumbling.layout(kind)
+            assert layout[2] != original
+            profile = SimpleNamespace(fingerprint=lambda: spherical_jumbling.fingerprint(kind),
+                                      structure=lambda: layout)
+            # Use the strict loader so that a fallback cannot hide rejection.
+            rows, _ = load_skin_data(profile, kind + '_jumbling_skin.bin')
+            assert any(slot == -1 for row in rows for _, _, slot in row)
+    finally:
+        for cache in caches:
+            cache.cache_clear()
+
+
+def test_missing_bauhinia_skin_keeps_all_colours_visible(monkeypatch):
+    pytest.importorskip('kivy')
+    from types import SimpleNamespace
+    from renderer import edge_jumbling_view, flower_copter_view
+
+    def missing(*args):
+        raise FileNotFoundError('missing skin')
+
+    monkeypatch.setattr(flower_copter_view, 'load_skin_data', missing)
+    edge_jumbling_view.spherical_skin.cache_clear()
+    try:
+        cube = FACTORIES['mf8_bauhinia_minx']()
+        view = SimpleNamespace(_move=None, piece_filter=None)
+        rows = edge_jumbling_view.placed_spheres(view, cube)
+        assert {slot: colour for _, _, colour, slot, *_ in rows} == dict(enumerate(cube.paints))
+    finally:
+        edge_jumbling_view.spherical_skin.cache_clear()
+
+
 @pytest.mark.parametrize('kind',tuple(FACTORIES))
 def test_whole_material_turns_block_and_reverse_without_paint_loss(kind):
     from cube.spherical_jumbling import BAU_JUMBLE

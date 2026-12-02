@@ -1,0 +1,146 @@
+[
+  {
+    "kind": "mixup_plus_344",
+    "seed": 1,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 30.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-seeds\\inputs\\mixup_plus_344-1-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.781,
+    "success": true,
+    "moves": 604,
+    "failure_category": "",
+    "solve_seconds": 2.891,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      },
+      {
+        "label": "mixup.core3",
+        "seconds": 2.078
+      }
+    ],
+    "message": "",
+    "evaluation_budget_hit": false,
+    "replay_solved": true,
+    "replay_seconds": 0.39,
+    "seconds": 6.062
+  },
+  {
+    "kind": "mixup_plus_344",
+    "seed": 2,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 30.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-seeds\\inputs\\mixup_plus_344-2-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.157,
+    "success": true,
+    "moves": 4,
+    "failure_category": "",
+    "solve_seconds": 0.156,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      },
+      {
+        "label": "mixup.core3",
+        "seconds": 0.109
+      }
+    ],
+    "message": "",
+    "evaluation_budget_hit": false,
+    "replay_solved": true,
+    "replay_seconds": 0.0,
+    "seconds": 2.313
+  },
+  {
+    "kind": "mixup_plus_344",
+    "seed": 3,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 30.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-seeds\\inputs\\mixup_plus_344-3-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.719,
+    "success": false,
+    "moves": 0,
+    "failure_category": "cancelled",
+    "solve_seconds": 30.031,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      }
+    ],
+    "message": "Cancelled",
+    "evaluation_budget_hit": true,
+    "seconds": 32.75
+  },
+  {
+    "kind": "mixup_plus_344",
+    "seed": 4,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 30.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-seeds\\inputs\\mixup_plus_344-4-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.609,
+    "success": true,
+    "moves": 806,
+    "failure_category": "",
+    "solve_seconds": 2.469,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      },
+      {
+        "label": "mixup.core3",
+        "seconds": 1.281
+      }
+    ],
+    "message": "",
+    "evaluation_budget_hit": false,
+    "replay_solved": true,
+    "replay_seconds": 0.484,
+    "seconds": 5.562
+  },
+  {
+    "kind": "mixup_plus_344",
+    "seed": 5,
+    "scramble_turns": 6,
+    "evaluation_budget_seconds": 30.0,
+    "input_file": "reports\\optimization\\2026-11-04\\mixup344-seeds\\inputs\\mixup_plus_344-5-6.json",
+    "input_method": "blank assembly choices + actual rotation step + panel colours",
+    "history_empty": true,
+    "visible_entry_matches": true,
+    "input_seconds": 2.641,
+    "success": true,
+    "moves": 5,
+    "failure_category": "",
+    "solve_seconds": 0.094,
+    "progress_stages": [
+      {
+        "label": "mixup.restoring",
+        "seconds": 0.0
+      },
+      {
+        "label": "mixup.core3",
+        "seconds": 0.031
+      }
+    ],
+    "message": "",
+    "evaluation_budget_hit": false,
+    "replay_solved": true,
+    "replay_seconds": 0.031,
+    "seconds": 2.766
+  }
+]

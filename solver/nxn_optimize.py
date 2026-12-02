@@ -1,12 +1,17 @@
 """Colour-aware centre planning for ordinary higher order cubes."""
 from collections import OrderedDict
+from functools import lru_cache
 from heapq import heappop, heappush
+from itertools import chain, product
+from threading import Lock
 
 from cube.coordinates import get_d_maxc, FACE_NORMALS, FACE_AXIS_SIGN
 from solver import nxn_orbits as orbit
 
 
 _ROUTES = OrderedDict()
+_ROUTE_TREES = OrderedDict()
+_CACHE_LOCK = Lock()
 
 
 def _cycle_key(triple):
@@ -14,27 +19,31 @@ def _cycle_key(triple):
     return min((a, b, c), (b, c, a), (c, a, b))
 
 
-def _routes(n, positions, base, start, cancel):
+def _routes(n, positions, base, start, cancel, *, inner_turns=False):
     """Shortest setup by visible slice cost, using either cycle direction.
 
-    Cyclic rotations of three markers describe the same operation. An inner
-    slice expands to two player moves, whereas an outer face costs one.
-    Cache completed tables only, and bound retained memory on large orders.
+    Cyclic rotations of three markers describe the same operation. Weights
+    reflect the player moves used to execute each layer turn.
     """
-    key = n, positions, tuple(base), start
-    if key in _ROUTES:
-        _ROUTES.move_to_end(key)
-        return _ROUTES[key]
+    cancel()
+    key = n, positions, tuple(base), start, inner_turns
+    with _CACHE_LOCK:
+        cached = _ROUTES.get(key)
+        if cached is not None:
+            _ROUTES.move_to_end(key)
+            return cached
     gen = orbit.generators(n, positions)
     maps = orbit._conjug_maps(n, positions)
     _, m = get_d_maxc(n)
-    weights = [1 if abs(coordinate) == m else 2 for _, coordinate, _ in gen]
+    weights = tuple(1 if abs(coordinate) == m or
+                    (inner_turns and orbit.can_turn_inner(n, coordinate)) else 2
+                    for _, coordinate, _ in gen)
     # Re-label a proven formula along all 24 cube orientations. This changes
     # the formula's axes directly and requires no physical cube rotations.
     indexes = {p: i for i, p in enumerate(positions)}
     faces = {normal: face for face, normal in FACE_NORMALS.items()}
     bases = []
-    distances, parents, roots, queue = {}, {}, {}, []
+    seeds = {}
     for rot in orbit.rotations():
         rotated = []
         for face, coordinate, count in base:
@@ -48,13 +57,33 @@ def _routes(n, positions, base, start, cancel):
         for atoms, trip in ((rotated, triple),
                             (orbit.inverse(rotated), (triple[0], triple[2], triple[1]))):
             state = _cycle_key(trip)
-            cost = len(orbit.expand(atoms, n))
-            if cost < distances.get(state, float('inf')):
-                roots[state] = len(bases)
+            cost = len(orbit.expand(atoms, n, inner_turns=inner_turns))
+            if state not in seeds or cost < seeds[state][0]:
+                seeds[state] = cost, len(bases)
                 bases.append(atoms)
-                distances[state] = cost
-                parents[state] = None
-                heappush(queue, (cost, state))
+    distances, parents, roots = _route_tree(maps, weights, tuple(seeds.items()), cancel)
+    table = gen, distances, parents, roots, bases
+    with _CACHE_LOCK:
+        _ROUTES[key] = table
+        if len(_ROUTES) > 8:
+            _ROUTES.popitem(last=False)
+    return table
+
+
+def _route_tree(maps, weights, seeds, cancel):
+    """Share completed search trees between identically indexed slice orbits."""
+    key = maps, weights, seeds
+    with _CACHE_LOCK:
+        cached = _ROUTE_TREES.get(key)
+        if cached is not None:
+            _ROUTE_TREES.move_to_end(key)
+            return cached
+    distances, parents, roots, queue = {}, {}, {}, []
+    for state, (cost, root) in seeds:
+        distances[state] = cost
+        parents[state] = None
+        roots[state] = root
+        heappush(queue, (cost, state))
     visits = 0
     while queue:
         cost, state = heappop(queue)
@@ -71,10 +100,11 @@ def _routes(n, positions, base, start, cancel):
                 parents[nxt] = state, i
                 roots[nxt] = roots[state]
                 heappush(queue, (new_cost, nxt))
-    table = gen, distances, parents, roots, bases
-    _ROUTES[key] = table
-    if len(_ROUTES) > 8:
-        _ROUTES.popitem(last=False)
+    table = distances, parents, roots
+    with _CACHE_LOCK:
+        _ROUTE_TREES[key] = table
+        if len(_ROUTE_TREES) > 12:
+            _ROUTE_TREES.popitem(last=False)
     return table
 
 
@@ -89,20 +119,343 @@ def _algorithm(table, target):
     return orbit.inverse(setup) + primitive + setup
 
 
-def wing_atoms(n, positions, base, start, targets, cancel):
+def wing_atoms(n, positions, base, start, targets, cancel, *, inner_turns=False):
     """Shorten each wing cycle without changing its piece permutation."""
-    table = _routes(n, positions, base, start, cancel)
+    table = _routes(n, positions, base, start, cancel, inner_turns=inner_turns)
     legacy = orbit.conjugates(n, positions, base, start, targets, cancel)
     from solver.solver_n import _compress
     for target, original in zip(targets, legacy):
         cancel()
         candidate = _algorithm(table, _cycle_key(target))
         def cost(atoms):
-            return len(_compress(orbit.expand(atoms, n), n))
+            return len(_compress(orbit.expand(atoms, n, inner_turns=inner_turns), n,
+                                 inner_turns=inner_turns))
         yield candidate if cost(candidate) < cost(original) else original
 
 
-def center_atoms(cube, positions, cancel, strategies=(0,1,2),return_options=False):
+@lru_cache(maxsize=2)
+def _wing_commutators(n, positions, *, shared_setup=False):
+    """Commutators that move several wings while fixing the entire 3×3 core."""
+    maximum = get_d_maxc(n)[1]
+    gen = orbit.generators(n, positions)
+    outer = tuple(atom for atom in gen if abs(atom[1]) == maximum)
+    inside = tuple(atom for atom in gen if orbit.can_turn_inner(n, atom[1]))
+    setups = [(a,) for a in outer] + [(a, b) for a, b in product(outer, repeat=2)
+                                      if FACE_AXIS_SIGN[a[0]][0] != FACE_AXIS_SIGN[b[0]][0]]
+    slices = [(atom,) for atom in inside]
+    if shared_setup:
+        # Two parallel inner slices use the same outer setup and its undo.
+        slices.extend((a, b) for a, b in product(inside, repeat=2) if a[0] == b[0] and a[1] < b[1])
+    return _commutator_table(n, positions, product(slices, setups))
+
+
+def _commutator_table(n, positions, pairs):
+    import numpy as np
+
+    gen = orbit.generators(n, positions)
+    pulls = {atom: np.argsort(mapping)
+             for atom, mapping in zip(gen, orbit._conjug_maps(n, positions))}
+    identity = np.arange(len(positions), dtype=np.intp)
+    catalogue = {}
+    for a, setup in pairs:
+        word = (*a, *setup, *orbit.inverse(a), *orbit.inverse(setup))
+        perm = identity
+        for atom in word:
+            perm = perm[pulls[atom]]
+        if np.count_nonzero(perm != identity) < 3:
+            continue
+        key = tuple(perm)
+        if key not in catalogue or len(word) < len(catalogue[key]):
+            catalogue[key] = word
+    maps = np.asarray(list(catalogue), dtype=np.intp)
+    moves = tuple(catalogue.values())
+    return maps, moves, np.asarray([len(word) for word in moves])
+
+
+def short_wing_plan(n, positions, base, start, perm, fallback, cancel, *, reverse_ties=False):
+    """Use short multi-wing moves, then compare complete three-cycle finishes."""
+    try:
+        import numpy as np
+    except ImportError:
+        return fallback
+    from solver.solver_n import _compress
+
+    def cost(atoms):
+        return len(_compress(orbit.expand(atoms, n, inner_turns=True), n, inner_turns=True))
+
+    cancel()
+    maps, macros, weights = _wing_commutators(n, positions)
+    table = _routes(n, positions, base, start, cancel, inner_turns=True)
+    goal = np.arange(len(positions))
+    entered = np.asarray(perm)
+    best, best_cost = fallback, cost(fallback)
+    for gain_first, penalty in ((False, 0), (True, 0), (False, 1)):
+        state = entered
+        prefix = []
+        while True:
+            cancel()
+            finish = [atom for cycle in orbit.three_cycles(state.tolist())
+                      for atom in _algorithm(table, _cycle_key(cycle))]
+            proposal = prefix + finish
+            length = cost(proposal)
+            if length < best_cost:
+                best, best_cost = proposal, length
+            states = state[maps]
+            gain = np.sum(states == goal, axis=1) - np.count_nonzero(state == goal)
+            valid = np.flatnonzero(gain > 0)
+            if not len(valid):
+                break
+            ranks = gain[valid] if gain_first else gain[valid] / (weights[valid] + penalty)
+            tie_order = -valid if reverse_ties else valid
+            choice = int(valid[np.lexsort((tie_order, weights[valid], -gain[valid], -ranks))[0]])
+            prefix.extend(macros[choice])
+            state = states[choice]
+    return best
+
+
+def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
+    """Rank completed wing routes using the cost of the centres they leave."""
+    try:
+        import numpy as np
+    except ImportError:
+        return
+    from solver.solver_n import _compress
+
+    table = _routes(5, positions, base, start, cancel, inner_turns=True)
+    maps, formulas, costs = _wing_commutators(5, positions, shared_setup=True)
+    goal = np.arange(len(positions))
+    routes = {}
+    for backwards in (False, True):
+        entered = np.argsort(perm) if backwards else np.asarray(perm)
+        beam = [(entered, (), 0, 0)]
+        seen = {entered.tobytes(): 0}
+        for depth in range(8):
+            following = {}
+            for state, path, cost, _ in beam:
+                cancel()
+                if depth:
+                    suffix = (_algorithm(table, _cycle_key(cycle))
+                              for cycle in orbit.three_cycles(state.tolist()))
+                    word = [*chain.from_iterable(formulas[i] for i in path), *chain.from_iterable(suffix)]
+                    if backwards:
+                        word = orbit.inverse(word)
+                    routes[tuple(word)] = len(word)
+                if depth == 7:
+                    continue
+                children = state[maps]
+                scores = 4 * np.count_nonzero(children == goal, axis=1) - costs - cost
+                shortlist = np.argpartition(-scores, 16)[:16]
+                for index in shortlist[np.argsort(-scores[shortlist], kind='stable')]:
+                    child = children[index]
+                    signature = child.tobytes()
+                    length = cost + int(costs[index])
+                    if length >= seen.get(signature, float('inf')):
+                        continue
+                    seen[signature] = length
+                    following[signature] = child.copy(), path + (int(index),), length, int(scores[index])
+            beam = sorted(following.values(), key=lambda row: -row[3])[:10]
+            if not beam:
+                break
+    inverse_perm = np.argsort(perm).tolist()
+    for reverse_ties in (False, True):
+        inverse_plan = short_wing_plan(5, positions, base, start, inverse_perm,
+                                       orbit.inverse(known[0]), cancel, reverse_ties=reverse_ties)
+        routes[tuple(orbit.inverse(inverse_plan))] = len(inverse_plan)
+
+    def compact(atoms):
+        return _compress(orbit.expand(atoms, 5, inner_turns=True), 5, inner_turns=True)
+
+    visited = {tuple(compact(atoms)) for atoms in known}
+    centre_positions = tuple(chain.from_iterable(centres))
+    solved = orbit._solved(5)
+    expected_colors = tuple(next(iter(solved.cubies[p].stickers.values())) for p in centre_positions)
+    palette = {color: i for i, color in enumerate(dict.fromkeys(expected_colors))}
+    expected = np.asarray([palette[color] for color in expected_colors], dtype=np.uint8)
+    entered = np.asarray([palette[next(iter(cube.cubies[p].stickers.values()))]
+                          for p in centre_positions], dtype=np.uint8)
+    pulls = {atom: np.argsort(mapping) for atom, mapping in
+             zip(orbit.generators(5, centre_positions), orbit._conjug_maps(5, centre_positions))}
+    # Rotating a wing formula can name an inner slice from the opposite face.
+    # Its coordinate stays fixed and the turn count is reversed.
+    for (face, coordinate, count), pull in tuple(pulls.items()):
+        if orbit.can_turn_inner(5, coordinate):
+            opposite = 'LDB'[FACE_AXIS_SIGN[face][0]]
+            pulls[opposite, coordinate, 4 - count] = pull
+    split = len(centres[0])
+    proposals = {}
+    for atoms in sorted(routes, key=routes.get)[:40]:
+        cancel()
+        moves = compact(atoms)
+        key = tuple(moves)
+        if key in visited:
+            continue
+        visited.add(key)
+        colors = entered
+        for atom in atoms:
+            colors = colors[pulls[atom]]
+        wrong = colors != expected
+        estimate = len(moves) + 3 * np.count_nonzero(wrong[:split]) + 4 * np.count_nonzero(wrong[split:])
+        signature = colors.tobytes()
+        if signature not in proposals or estimate < proposals[signature][0]:
+            proposals[signature] = estimate, moves
+    goal = goal.tolist()
+    for signature, (_, moves) in sorted(proposals.items(), key=lambda row: row[1][0]):
+        cancel()
+        work = cube.clone()
+        work.apply_moves(moves)
+        if (orbit.wing_permutation(work, positions) == goal
+                and all(palette[next(iter(work.cubies[p].stickers.values()))] == color
+                        for p, color in zip(centre_positions, signature))):
+            yield work, moves
+
+
+@lru_cache(maxsize=2)
+def _centre_commutators(n, positions, *, parallel_slices=False):
+    maximum = get_d_maxc(n)[1]
+    inside = tuple(atom for atom in orbit.generators(n, positions) if abs(atom[1]) < maximum)
+    # Each edge has only one inner coordinate. The two perpendicular slices
+    # cannot intersect on an edge, so their commutator only moves centres.
+    setups = [(b,) for b in inside]
+    if parallel_slices:
+        # Two disjoint slices on the same axis can share the other two
+        # turns of the commutator, moving centres in both orbits at once.
+        setups.extend((b, c) for b, c in product(inside, repeat=2)
+                      if b[0] == c[0] and b[1] < c[1])
+    pairs = (((a,), setup) for a, setup in product(inside, setups) if a[0] != setup[0][0])
+    return _commutator_table(n, positions, pairs)
+
+
+@lru_cache(maxsize=1)
+def _centre_beam_actions(positions):
+    """Add outer-turn setups around short, centre-only commutators."""
+    import numpy as np
+
+    maps, words, costs = _centre_commutators(5, positions, parallel_slices=True)
+    catalogue = {row.tobytes(): word for row, word in zip(maps.astype(np.uint8), words)}
+    short_maps = maps[costs == 4]
+    short_words = [word for word in words if len(word) == 4]
+    maximum = get_d_maxc(5)[1]
+    generators = zip(orbit.generators(5, positions), orbit._conjug_maps(5, positions))
+    for atom, mapping in generators:
+        if abs(atom[1]) != maximum or atom[2] == 2:
+            continue
+        push = np.asarray(mapping, dtype=np.uint8)
+        pull = np.argsort(push)
+        undo = orbit.inverse((atom,))[0]
+        for row, word in zip(push[short_maps[:, pull]], short_words):
+            catalogue.setdefault(row.tobytes(), (undo, *word, atom))
+    actions = np.stack([np.frombuffer(key, dtype=np.uint8) for key in catalogue])
+    formulas = tuple(catalogue.values())
+    return actions, formulas, np.asarray([len(word) for word in formulas])
+
+
+def _centre_beam_paths(positions, entered, goal, cancel):
+    """Retain a few joint centre states for the independent orbit finish."""
+    import numpy as np
+
+    maps, words, costs = _centre_beam_actions(positions)
+    # The group crossing the middle slice needs longer isolated formulas.
+    # Prefer fixing its colours when two preparations cost the same.
+    split = len(positions) // 2
+    beam = [(entered, (), 0, 0)]
+    finalists = {}
+    best_score = 0
+    for depth in range(19):
+        following = {}
+        for state, path, cost, _ in beam:
+            cancel()
+            states = state[maps]
+            correct = states == goal
+            quality = 3 * correct[:, :split].sum(axis=1) + 4 * correct[:, split:].sum(axis=1)
+            scores = quality - costs - cost
+            shortlist = np.argpartition(-scores, 15)[:15]
+            for i in shortlist[np.argsort(-scores[shortlist], kind='stable')]:
+                child = states[i]
+                signature = child.tobytes()
+                length = cost + int(costs[i])
+                prior = following.get(signature)
+                if prior is None or length < prior[2]:
+                    following[signature] = child.copy(), path + (int(i),), length, int(scores[i])
+        beam = sorted(following.values(), key=lambda candidate: -candidate[3])[:12]
+        for child, path, cost, score in beam[:3]:
+            signature = child.tobytes()
+            prior = finalists.get(signature)
+            if prior is None or cost < prior[2]:
+                finalists[signature] = child, path, cost, score
+        score = beam[0][3]
+        if depth > 11 and score < best_score - 8:
+            break
+        best_score = max(best_score, score)
+    ranked = sorted(finalists.values(), key=lambda candidate: -candidate[3])
+    for state, path, _, _ in ranked[:4]:
+        yield state, [atom for i in path for atom in words[i]]
+
+
+def prepare_centres5(cube, orbits, cancel):
+    """Yield several verified centre preparations for complete-route comparison."""
+    import numpy as np
+    from solver.solver_n import _compress
+
+    positions = tuple(pos for group in orbits for pos in group)
+    solved = orbit._solved(cube.n)
+    expected = [next(iter(solved.cubies[pos].stickers.values())) for pos in positions]
+    colours = {colour: i for i, colour in enumerate(dict.fromkeys(expected))}
+    goal = np.asarray([colours[colour] for colour in expected], dtype=np.uint8)
+    entered = np.asarray([colours[next(iter(cube.cubies[pos].stickers.values()))]
+                          for pos in positions], dtype=np.uint8)
+    fixed = cube.cubies.keys() - set(positions)
+    seen = {}
+
+    def paths():
+        strategies = ((False, 2, True), (True, 2, False), (True, 2, True),
+                      (True, 1, False), (False, 1, True))
+        for parallel, minimum_gain, prefer_gain in strategies:
+            cancel()
+            maps, macros, weights = _centre_commutators(cube.n, positions, parallel_slices=parallel)
+            state = entered
+            atoms = []
+            while True:
+                cancel()
+                candidates = state[maps]
+                gains = np.sum(candidates == goal, axis=1) - np.count_nonzero(state == goal)
+                ranks = gains if prefer_gain else gains / weights
+                choice = int(np.argmax(np.where(gains >= minimum_gain, ranks, -1)))
+                if gains[choice] < minimum_gain:
+                    break
+                atoms.extend(macros[choice])
+                state = candidates[choice]
+            yield state, atoms
+        if np.count_nonzero(entered != goal) >= 12:
+            yield from _centre_beam_paths(positions, entered, goal, cancel)
+
+    for state, atoms in paths():
+        if not atoms:
+            continue
+
+        moves = []
+        for face, coordinate, count in atoms:
+            if coordinate == 0:
+                moves.append(dict(R='M', U='E', F='S')[face] + ('', '', '2', "'")[count])
+            else:
+                moves.extend(orbit.expand(((face, coordinate, count),), cube.n, inner_turns=True))
+        moves = _compress(moves, cube.n, inner_turns=True)
+        prepared = cube.clone()
+        for move in moves:
+            cancel()
+            prepared.apply_move(move)
+        if any(prepared.cubies[pos] != cube.cubies[pos] for pos in fixed):
+            continue
+        if any(colours[next(iter(prepared.cubies[pos].stickers.values()))] != color
+               for pos, color in zip(positions, state)):
+            continue
+        key = state.tobytes()
+        if key not in seen or len(moves) < len(seen[key][0]):
+            seen[key] = moves, prepared
+    yield from seen.values()
+
+
+def center_atoms(cube, positions, cancel, strategies=(0,1,2), return_options=False,
+                 *, inner_turns=False, weighted_labels=False):
     """Prefer useful colour cycles to arbitrary labels of same-colour pieces.
 
     Every selected cycle strictly reduces incorrect colours. A same-colour
@@ -115,9 +468,19 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2),return_options=Fals
     if not targets:
         return ([],[]) if return_options else []
     base, start = orbit.primitive(cube.n, positions, False, cancel)
-    legacy = [atom for seq in orbit.conjugates(cube.n, positions, base, start,
-                                               targets, cancel) for atom in seq]
-    table = _routes(cube.n, positions, base, start, cancel)
+    table = _routes(cube.n, positions, base, start, cancel, inner_turns=inner_turns)
+    if weighted_labels:
+        # The shared route table already solves these labelled cycles. Use
+        # its fallback on the batched route without building another BFS.
+        labelled_words = (_algorithm(table, _cycle_key(target)) for target in targets)
+    else:
+        labelled_words = orbit.conjugates(cube.n, positions, base, start, targets, cancel)
+    legacy = [atom for word in labelled_words for atom in word]
+    from solver.solver_n import _compress
+
+    def player_cost(atoms):
+        return len(_compress(orbit.expand(atoms, cube.n, inner_turns=inner_turns), cube.n,
+                             inner_turns=inner_turns))
     solved = orbit._solved(cube.n)
     expected = [next(iter(solved.cubies[p].stickers.values())) for p in positions]
     actual = [next(iter(cube.cubies[p].stickers.values())) for p in positions]
@@ -132,19 +495,20 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2),return_options=Fals
         costs=np.asarray([cost for _,cost in candidates],dtype=float)
         colors={value:i for i,value in enumerate(dict.fromkeys(expected+actual))}
         goal=np.asarray([colors[value] for value in expected])
-        proposals=[]
-        for strategy in strategies:
-            state=np.asarray([colors[value] for value in actual])
+        entered=np.asarray([colors[value] for value in actual])
+
+        def plan(initial, target, strategy):
+            state=initial.copy()
             word=[]
-            while not np.array_equal(state,goal):
+            while not np.array_equal(state,target):
                 cancel()
-                correct=state==goal
-                aa,bb,cc=state[c]==goal[a],state[a]==goal[b],state[b]==goal[c]
+                correct=state==target
+                aa,bb,cc=state[c]==target[a],state[a]==target[b],state[b]==target[c]
                 gain=(aa.astype(int)+bb+cc-correct[a].astype(int)-correct[b]-correct[c])
                 disturbed=((correct[a]&~aa).astype(int)+(correct[b]&~bb)+(correct[c]&~cc))
                 valid=np.flatnonzero(gain>0)
                 if not len(valid):
-                    word=None;break
+                    return None
                 if strategy==0:
                     ranking=np.lexsort((costs[valid],disturbed[valid],-gain[valid],
                                         -gain[valid]/costs[valid]))
@@ -158,12 +522,23 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2),return_options=Fals
                 word.extend(_algorithm(table,triple))
                 x,y,z=triple
                 state[x],state[y],state[z]=int(state[z]),int(state[x]),int(state[y])
+            return word
+
+        proposals=[]
+        for strategy in strategies:
+            word=plan(entered,goal,strategy)
             if word is not None:
                 proposals.append((strategy,word))
-        from solver.solver_n import _compress
-        def cost(word):return len(_compress(orbit.expand(word,cube.n),cube.n))
-        baseline=min([legacy]+[word for strategy,word in proposals if strategy==0],key=cost)
-        best=min([legacy]+[word for _,word in proposals],key=cost)
+        baseline=min([legacy]+[word for strategy,word in proposals if strategy==0],key=player_cost)
+        alternatives=[legacy]+[word for _,word in proposals]
+        if inner_turns:
+            # Restoring the same colours from the opposite direction can
+            # choose different same-colour pieces and shorter cycles.
+            for strategy in strategies:
+                word=plan(goal,entered,strategy)
+                if word is not None:
+                    alternatives.append(orbit.inverse(word))
+        best=min(alternatives,key=player_cost)
         return (baseline,best) if return_options else best
     planned = []
     while actual != expected:
@@ -187,9 +562,6 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2),return_options=Fals
         planned.extend(_algorithm(table, best))
         a, b, c = best
         actual[a], actual[b], actual[c] = actual[c], actual[a], actual[b]
-    from solver.solver_n import _compress
-    def player_cost(atoms):
-        return len(_compress(orbit.expand(atoms, cube.n), cube.n))
     best=planned if player_cost(planned) < player_cost(legacy) else legacy
     return (best,best) if return_options else best
 

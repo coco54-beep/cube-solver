@@ -7,8 +7,14 @@
 """
 import random
 
+import pytest
+
+from cube.cube4 import Cube4
 from cube.cube5 import Cube5
+from cube.ghost import inverse_move
+from renderer.turn import decompose_move
 from solver.reduction.ref5.simplify_moves import simplify_moves
+from solver.solver_n import _compress
 
 POOL = ["R", "R'", "R2", "L", "L'", "L2", "U", "U'", "U2", "D", "D'", "D2",
         "F", "F'", "F2", "B", "B'", "B2",
@@ -70,3 +76,24 @@ def test_unknown_tokens_are_barriers():
     out = simplify_moves(seq)
     _assert_equivalent(seq, out)
     assert "x" in out
+
+
+@pytest.mark.parametrize('kind', (Cube4, Cube5))
+def test_single_inner_turns_replay_in_both_directions(kind):
+    starting = kind.solved()
+    starting.apply_moves(['R', 'u', "F'", 'l2'])
+    for face in 'RLUDFB':
+        for suffix, inverse in (('', "'"), ('2', '2'), ("'", '')):
+            expanded = [face.lower() + suffix, face + inverse]
+            expected = starting.clone()
+            expected.apply_moves(expanded)
+
+            token, = _compress(expanded, starting.n, inner_turns=True)
+            assert token.startswith('@B')
+            step, = decompose_move(token, starting.n)
+            assert len(step.layers) == 1
+            actual = starting.clone()
+            actual.apply_move(token)
+            assert actual.cubies == expected.cubies
+            actual.apply_move(inverse_move(token))
+            assert actual.cubies == starting.cubies

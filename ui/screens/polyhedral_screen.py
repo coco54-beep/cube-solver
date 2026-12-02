@@ -18,7 +18,7 @@ from kivy.uix.slider import Slider
 from kivy.uix.spinner import Spinner
 
 from app.i18n import tr
-from cube.polyhedral import Move, solved_colors
+from cube.polyhedral import Move, solved_colors, turn_degrees
 from renderer.polyhedral_view import PolyhedralView, PolyhedralTwistView, default_palette
 from renderer.cube_orientation import CubeOrientation
 from renderer.mat4 import Mat4
@@ -134,6 +134,11 @@ def _entry_for(cube):
     return {'ghost_pyramid':'GhostPyramidScreen','fisher_skewb':'FisherSkewbScreen','container':'ContainerScreen','mirror_tower':'MirrorTowerScreen',
             'mirror_skewb':'MirrorSkewbScreen',
             'mirror_pyraminx':'MirrorPyraminxScreen'}.get(cube.puzzle_kind,'PolyhedralScreen')
+
+
+def _playback_duration(move, order, speed):
+    angle=abs(move.angle if hasattr(move,'angle') else turn_degrees(move,order))
+    return max(.12,min(2.4,.35*angle/90.))/max(.01,speed)
 
 
 class PolyhedralScreen(EntryActionsMixin, Screen):
@@ -875,12 +880,9 @@ class PolyhedralPlaybackScreen(Screen):
         if self._work.puzzle_kind in ('football','war_drum','pentahedron','kairis_star_finder'):
             move=active if active is not None else self._moves[self._index-1] if self._index else None
             if move is not None:
-                order=self._work.geometry.spec.turn_order
-                amount=move.amount%order
-                if amount>order/2:
-                    amount-=order
                 face=move.axis+13 if self._work.puzzle_kind=='kairis_star_finder' else move.axis+1
-                current=tr('poly.face_turn',face=face,layer=move.layer+1,angle=amount*360//order)
+                angle=turn_degrees(move,self._work.geometry.spec.turn_order)
+                current=tr('poly.face_turn',face=face,layer=move.layer+1,angle=round(angle))
         elif self._work.puzzle_kind in ('helicopter','blossom','petal_icosahedron','petal_icosahedron_nocentre','petal_tetrahedron','petal_tetrahedron_nocentre'):
             move=active if active is not None else self._moves[self._index-1] if self._index else None
             if move is not None:
@@ -957,12 +959,7 @@ class PolyhedralPlaybackScreen(Screen):
             if self._pending_move is not move:
                 return
             self._pending_move=None
-            amount=abs(float(getattr(move,'amount',90.) or 90.))
-            # Geometry moves use degrees; cube/polyhedral layer moves use
-            # quarter-turn units. Keep even 120°/180° turns visible instead of
-            # flashing them at the same short duration as a 90° turn.
-            angle=amount if amount>8 else amount*90.
-            duration=max(.28,min(1.4,.32*angle/90.))/max(.01,self.speed.value)
+            duration=_playback_duration(move,self._work.geometry.spec.turn_order,self.speed.value)
             self.view.animate_move(move,done,duration=duration)
             self._refresh()
         follow_turn(self.view,polyhedral_target(self._work,move),begin)

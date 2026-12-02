@@ -57,7 +57,8 @@ def _checked(cancel):
 
 
 def native_beam(work, positions, cancel=None, progress=None,
-                width=_BEAM_WIDTH, max_depth=_BEAM_DEPTH,accelerated=True):
+                width=_BEAM_WIDTH, max_depth=_BEAM_DEPTH,accelerated=True,
+                *, allowed_moves=None):
     """Greedily maximise the number of solved pieces with native ring turns."""
     g = work.geometry
     index = {p: i for i, p in enumerate(positions)}
@@ -72,7 +73,7 @@ def native_beam(work, positions, cancel=None, progress=None,
     invs, atoms, rings = [], [], []
     seen = set()
     identity = tuple(range(m))
-    for mv in _native_moves(work):
+    for mv in _native_moves(work) if allowed_moves is None else allowed_moves:
         _checked(cancel)
         perm = g.permutation(mv)
         local = [index[g.stickers[perm[g.pieces[p][0]]].piece] for p in positions]

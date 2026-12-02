@@ -119,6 +119,14 @@ class Move:
         return Move(self.axis,self.layer,(-self.amount)%order)
 
 
+def turn_degrees(move, order):
+    """Signed shortest turn for the model's rotation units."""
+    amount = move.amount % order
+    if amount > order / 2:
+        amount -= order
+    return 360 * amount / order
+
+
 @dataclass(frozen=True)
 class Spec:
     kind: str

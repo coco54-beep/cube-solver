@@ -53,9 +53,9 @@ def drum_even_geometry(source, spec):
         normal = spec.normals[sticker.face]
         radial = add(source.centres[piece], scale(normal, -dot(normal, source.centres[piece])))
         if dot(radial, radial) < 1e-12:
-            # The inverted triangle is the immobile hexagon centre.
+            # The inverted triangle can spin but stays in its hexagon's centre slot.
             if any(perm[slots[0]] != slots[0] for axis in source.permutations for perm in axis):
-                raise ValueError('Drum centre must be immobile')
+                raise ValueError('Drum centre must keep its sticker slot')
             kept.append(piece)
             continue
         centre = scale(normal, spec.bounds[sticker.face])

@@ -39,17 +39,17 @@ def retain_pieces(source, spec, kept, face_patches=None):
         patches[s] = list(parts)
         polygons[s] = max(parts, key=len)
     permutations, layers = [], []
-    for axis in source.permutations:
+    for axis, source_bands in zip(source.permutations, source.layers):
         perms, bands = [], []
-        for perm in axis:
+        for perm, band in zip(axis, source_bands):
             if any(perm[s] not in index for s in retained):
                 raise ValueError('Even variant removes part of a movable orbit')
             p = tuple(index[perm[s]] for s in retained)
             if p == tuple(range(len(p))):
                 continue
             perms.append(p)
-            bands.append(tuple(sorted({piece_index[source.stickers[s].piece]
-                                      for s in retained if perm[s] != s})))
+            # A centre can spin in its own slot without changing the sticker permutation.
+            bands.append(tuple(sorted(piece_index[p] for p in band if p in piece_index)))
         permutations.append(tuple(perms))
         layers.append(tuple(bands))
     stickers = tuple(Sticker(piece_index[source.stickers[s].piece],

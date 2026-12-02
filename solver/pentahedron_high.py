@@ -119,3 +119,74 @@ def shorten_pentahedron(cube,word,cancel=None):
             _check(cancel)
         work.apply_move(move)
     return tuple(best) if work.is_solved() else original
+
+
+def improve_pentahedron(cube, word, cancel=None, progress=None):
+    """Compare a fixed set of legal reductions from the entered state."""
+    from solver.drum_prism import solve_drum_prism
+    from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
+    from solver.polyhedral_optimize import _atoms
+    from solver.solution_loops import _replay_solved
+
+    original = shorten_pentahedron(cube, word, cancel)
+    if len(original) <= 8:
+        return original
+
+    best = original
+    order = cube.geometry.spec.turn_order
+    goal = tuple(sticker.face for sticker in cube.geometry.stickers)
+    kind, n = cube.puzzle_kind, cube.n
+    certified = {axes for axes, _ in _turn_rotations(kind, n)}
+
+    def complete(entered):
+        _check(cancel)
+        try:
+            return solve_drum_prism(entered, cancel)
+        except ValueError:
+            # A failed optional route leaves the verified original available.
+            return None
+
+    if progress:
+        progress(-1, -1)
+    for axes, _, slots in _slot_rotations(kind, n):
+        if axes not in certified:
+            continue
+        colour_map = {goal[i]: goal[j] for i, j in enumerate(slots)}
+        entered = cube.entered()
+        for i, j in enumerate(slots):
+            entered.colors[j] = colour_map[cube.colors[i]]
+        rotated = complete(entered)
+        if rotated is not None and len(rotated) < len(best):
+            original_axes = {new: old for old, new in enumerate(axes)}
+            best = tuple(Move(original_axes[m.axis], m.layer, m.amount) for m in rotated)
+
+    def consider(prefix, entered):
+        nonlocal best
+        suffix = complete(entered)
+        if suffix is not None:
+            candidate = simplify(prefix + suffix, order)
+            if len(candidate) < len(best):
+                best = candidate
+
+    for move in _atoms(cube):
+        entered = cube.entered()
+        entered.apply_move(move)
+        consider((move,), entered)
+
+    # Restart the reduction at several points on the current best solution.
+    # All restarts are derived from the entered state and this computed word.
+    for _ in range(2):
+        route = best
+        entered = cube.entered()
+        previous = 0
+        for cut in sorted({len(route) * part // 16 for part in (1, 2, 3, 4, 6, 8)} - {0}):
+            for move in route[previous:cut]:
+                entered.apply_move(move)
+            consider(route[:cut], entered)
+            previous = cut
+        if best is route:
+            break
+
+    if len(best) < len(original) and _replay_solved(cube, best, cancel):
+        return shorten_pentahedron(cube, best, cancel)
+    return original

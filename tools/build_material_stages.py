@@ -267,6 +267,9 @@ def run(sun=False):
     data=dict(version=2,geometry=geometry_key(g),source=source_key(),base=[core[b] for b in base],
               core_points=core,leaf_stages=leaf_rows,order=str(certificate.order),transversals=rows,
               verified_transversals=verified,macros=[[(m.axis,m.layer,m.amount) for m in w] for a,w in generators()])
+    if not any((fourteen, master, butter, flower, sun)):
+        from tools.optimize_twins_tables import optimize
+        print('Short Twins formulas', *optimize(data, reference=twins_reference), flush=True)
     target=Path('solver/data')/('helicopter_14_jumbling_group.bin' if fourteen else 'twins_pcubes_colour_group.bin' if twins_reference else 'master_clover_colour_group.bin' if master else 'butterflower_colour_group.bin' if butter else 'flower_copter_colour_group.bin' if flower else 'suncube_colour_group.bin' if sun else 'twins_cad_colour_group.bin')
     target.write_bytes(zlib.compress(json.dumps(data,separators=(',',':')).encode(),9))
     print('SAVED',target,target.stat().st_size,verified,monotonic()-started,flush=True)

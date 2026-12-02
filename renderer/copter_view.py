@@ -1,7 +1,7 @@
 """Closed-solid Copter rendering with shared entry styling."""
 import math
 from kivy.clock import Clock
-from cube.polyhedral import rotate,EDGE_AXES
+from cube.polyhedral import rotate,EDGE_AXES,turn_degrees
 from cube.appearance import transform_frame
 from renderer.square1_view import Square1View
 from renderer.copter_skin import surfaces
@@ -42,7 +42,9 @@ class CopterView(Square1View):
 
     def _motion(self,points,normal,slot,layer,start,width):
         if self._move is None or start not in self._moving_parts:return points,normal
-        axis=self.cube.geometry.spec.axes[self._move.axis];angle=math.radians(self._move.amount)*self._fraction
+        spec=self.cube.geometry.spec
+        axis=spec.axes[self._move.axis]
+        angle=math.radians(turn_degrees(self._move,spec.turn_order))*self._fraction
         return tuple(rotate(p,axis,angle) for p in points),rotate(normal,axis,angle)
 
     def animate_move(self,move,on_done=None,duration=.3):

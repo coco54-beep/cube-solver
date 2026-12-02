@@ -2,7 +2,7 @@
 from collections import OrderedDict
 from functools import lru_cache
 from heapq import heappop, heappush
-from itertools import chain, product
+from itertools import chain, islice, product
 from threading import Lock
 
 from cube.coordinates import get_d_maxc, FACE_NORMALS, FACE_AXIS_SIGN
@@ -214,7 +214,7 @@ def short_wing_plan(n, positions, base, start, perm, fallback, cancel, *, revers
 
 
 def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
-    """Rank completed wing routes using the cost of the centres they leave."""
+    """Compare short wing routes and one that also tracks both centre orbits."""
     try:
         import numpy as np
     except ImportError:
@@ -224,14 +224,38 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
     table = _routes(5, positions, base, start, cancel, inner_turns=True)
     maps, formulas, costs = _wing_commutators(5, positions, shared_setup=True)
     goal = np.arange(len(positions))
-    routes = {}
-    for backwards in (False, True):
-        entered = np.argsort(perm) if backwards else np.asarray(perm)
-        beam = [(entered, (), 0, 0)]
-        seen = {entered.tobytes(): 0}
+    solved_wings = goal.tolist()
+    centre_positions = tuple(chain.from_iterable(centres))
+    solved = orbit._solved(5)
+    expected_colors = tuple(next(iter(solved.cubies[p].stickers.values())) for p in centre_positions)
+    palette = {color: i for i, color in enumerate(dict.fromkeys(expected_colors))}
+    expected = np.asarray([palette[color] for color in expected_colors], dtype=np.uint8)
+    centre_input = np.asarray([palette[next(iter(cube.cubies[p].stickers.values()))]
+                               for p in centre_positions], dtype=np.uint8)
+    pulls = {atom: np.argsort(mapping) for atom, mapping in
+             zip(orbit.generators(5, centre_positions), orbit._conjug_maps(5, centre_positions))}
+    # Rotated formulas may name an inner slice from the opposite face.
+    for (face, coordinate, count), pull in tuple(pulls.items()):
+        if orbit.can_turn_inner(5, coordinate):
+            opposite = 'LDB'[FACE_AXIS_SIGN[face][0]]
+            pulls[opposite, coordinate, 4 - count] = pull
+    split = len(centres[0])
+
+    def apply_colours(colours, atoms):
+        for atom in atoms:
+            colours = colours[pulls[atom]]
+        return colours
+
+    def search_routes(entered, maps, formulas, costs, *, backwards=False, centre_maps=None):
+        words = {}
+        beam = [(entered, (), 0, 0, centre_input)]
+        initial = entered.tobytes()
+        if centre_maps is not None:
+            initial += centre_input.tobytes()
+        seen = {initial: 0}
         for depth in range(8):
             following = {}
-            for state, path, cost, _ in beam:
+            for state, path, cost, _, colours in beam:
                 cancel()
                 if depth:
                     suffix = (_algorithm(table, _cycle_key(cycle))
@@ -239,26 +263,43 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
                     word = [*chain.from_iterable(formulas[i] for i in path), *chain.from_iterable(suffix)]
                     if backwards:
                         word = orbit.inverse(word)
-                    routes[tuple(word)] = len(word)
+                    words[tuple(word)] = len(word)
                 if depth == 7:
                     continue
                 children = state[maps]
                 scores = 4 * np.count_nonzero(children == goal, axis=1) - costs - cost
-                shortlist = np.argpartition(-scores, 16)[:16]
+                limit = 48 if centre_maps is not None else 16
+                shortlist = np.argpartition(-scores, limit)[:limit]
+                if centre_maps is not None:
+                    # Only score the centres of competitive wing moves. A
+                    # match on the middle-slice orbit saves costlier formulas.
+                    matches = colours[centre_maps[shortlist]] == expected
+                    scores[shortlist] += (matches[:, :split].sum(axis=1)
+                                          + 2 * matches[:, split:].sum(axis=1))
                 for index in shortlist[np.argsort(-scores[shortlist], kind='stable')]:
                     child = children[index]
                     signature = child.tobytes()
+                    next_colours = colours
+                    if centre_maps is not None:
+                        next_colours = colours[centre_maps[index]]
+                        signature += next_colours.tobytes()
                     length = cost + int(costs[index])
                     if length >= seen.get(signature, float('inf')):
                         continue
                     seen[signature] = length
-                    following[signature] = child.copy(), path + (int(index),), length, int(scores[index])
+                    following[signature] = (child.copy(), path + (int(index),), length,
+                                            int(scores[index]), next_colours)
             beam = sorted(following.values(), key=lambda row: -row[3])[:10]
             if not beam:
                 break
-    inverse_perm = np.argsort(perm).tolist()
+        return words
+
+    entered = np.asarray(perm)
+    inverse_perm = np.argsort(perm)
+    routes = search_routes(entered, maps, formulas, costs)
+    routes.update(search_routes(inverse_perm, maps, formulas, costs, backwards=True))
     for reverse_ties in (False, True):
-        inverse_plan = short_wing_plan(5, positions, base, start, inverse_perm,
+        inverse_plan = short_wing_plan(5, positions, base, start, inverse_perm.tolist(),
                                        orbit.inverse(known[0]), cancel, reverse_ties=reverse_ties)
         routes[tuple(orbit.inverse(inverse_plan))] = len(inverse_plan)
 
@@ -266,47 +307,42 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
         return _compress(orbit.expand(atoms, 5, inner_turns=True), 5, inner_turns=True)
 
     visited = {tuple(compact(atoms)) for atoms in known}
-    centre_positions = tuple(chain.from_iterable(centres))
-    solved = orbit._solved(5)
-    expected_colors = tuple(next(iter(solved.cubies[p].stickers.values())) for p in centre_positions)
-    palette = {color: i for i, color in enumerate(dict.fromkeys(expected_colors))}
-    expected = np.asarray([palette[color] for color in expected_colors], dtype=np.uint8)
-    entered = np.asarray([palette[next(iter(cube.cubies[p].stickers.values()))]
-                          for p in centre_positions], dtype=np.uint8)
-    pulls = {atom: np.argsort(mapping) for atom, mapping in
-             zip(orbit.generators(5, centre_positions), orbit._conjug_maps(5, centre_positions))}
-    # Rotating a wing formula can name an inner slice from the opposite face.
-    # Its coordinate stays fixed and the turn count is reversed.
-    for (face, coordinate, count), pull in tuple(pulls.items()):
-        if orbit.can_turn_inner(5, coordinate):
-            opposite = 'LDB'[FACE_AXIS_SIGN[face][0]]
-            pulls[opposite, coordinate, 4 - count] = pull
-    split = len(centres[0])
-    proposals = {}
-    for atoms in sorted(routes, key=routes.get)[:40]:
-        cancel()
-        moves = compact(atoms)
-        key = tuple(moves)
-        if key in visited:
-            continue
-        visited.add(key)
-        colors = entered
-        for atom in atoms:
-            colors = colors[pulls[atom]]
-        wrong = colors != expected
-        estimate = len(moves) + 3 * np.count_nonzero(wrong[:split]) + 4 * np.count_nonzero(wrong[split:])
-        signature = colors.tobytes()
-        if signature not in proposals or estimate < proposals[signature][0]:
-            proposals[signature] = estimate, moves
-    goal = goal.tolist()
-    for signature, (_, moves) in sorted(proposals.items(), key=lambda row: row[1][0]):
-        cancel()
-        work = cube.clone()
-        work.apply_moves(moves)
-        if (orbit.wing_permutation(work, positions) == goal
-                and all(palette[next(iter(work.cubies[p].stickers.values()))] == color
-                        for p, color in zip(centre_positions, signature))):
-            yield work, moves
+
+    def verified(routes):
+        proposals = {}
+        for atoms in sorted(routes, key=routes.get)[:40]:
+            cancel()
+            moves = compact(atoms)
+            key = tuple(moves)
+            if key in visited:
+                continue
+            visited.add(key)
+            colours = apply_colours(centre_input, atoms)
+            wrong = colours != expected
+            estimate = len(moves) + 3 * np.count_nonzero(wrong[:split]) + 4 * np.count_nonzero(wrong[split:])
+            signature = colours.tobytes()
+            if signature not in proposals or estimate < proposals[signature][0]:
+                proposals[signature] = estimate, moves
+        for signature, (_, moves) in sorted(proposals.items(), key=lambda row: row[1][0]):
+            cancel()
+            work = cube.clone()
+            work.apply_moves(moves)
+            if (orbit.wing_permutation(work, positions) == solved_wings
+                    and all(palette[next(iter(work.cubies[p].stickers.values()))] == col
+                            for p, col in zip(centre_positions, signature))):
+                yield work, moves
+
+    yield from islice(verified(routes), 3)
+    # Keep the original three candidates. An additional search accounts for
+    # centre stickers during the wing stage and tries inverse commutators too.
+    identity = np.arange(len(centre_positions), dtype=np.uint8)
+    centre_maps = np.stack([apply_colours(identity, word) for word in formulas])
+    wing_actions = np.concatenate((maps, np.argsort(maps, axis=1))).astype(np.uint8)
+    centre_actions = np.concatenate((centre_maps, np.argsort(centre_maps, axis=1))).astype(np.uint8)
+    two_way_formulas = formulas + tuple(orbit.inverse(word) for word in formulas)
+    combined = search_routes(entered, wing_actions, two_way_formulas, np.tile(costs, 2),
+                             centre_maps=centre_actions)
+    yield from islice(verified(combined), 1)
 
 
 @lru_cache(maxsize=2)

@@ -51,7 +51,7 @@ def test_five_by_five_joint_search_shortens_complete_solution(monkeypatch, strat
     moves = _app_solution(cube)
     assert len(moves) < len(old)
     if strategy == 'wing_followups5':
-        assert len(moves) <= 190
+        assert len(moves) <= 170
     replay = cube.clone()
     replay.apply_moves(moves)
     assert replay.is_solved()

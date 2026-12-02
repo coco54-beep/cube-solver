@@ -5,7 +5,7 @@ commutators, and independent center orbits are sorted last. Solutions are
 replayed on the original input before being returned to the UI.
 """
 import time
-from itertools import groupby, islice
+from itertools import chain, groupby
 
 from cube.colors import DEFAULT_COLORS
 from cube.coordinates import get_d_maxc, FACE_NORMALS, FACE_AXIS_SIGN, coord_values, layer_values
@@ -297,7 +297,7 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
                         if len(plan) >= 36:
                             followups = wing_followups5(work, positions, centers, base, start, perm,
                                                        (fallback, plan, other), cancel)
-                            for trial_work, trial_moves in islice(followups, 3):
+                            for trial_work, trial_moves in followups:
                                 wing_stage = SolveStage('nxn_wings', 'nxn.solving.wings',
                                                         all_moves[before:] + trial_moves)
                                 joint_wings.append((trial_work, all_moves + trial_moves,
@@ -448,6 +448,16 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
                             route_stages.append(SolveStage('nxn_centers', 'nxn.solving.centers', centre_moves))
                     centre_candidates.extend((_compress(moves, work.n, inner_turns=True), route_stages)
                                              for moves, route_stages in prior_options)
+                if direct_inner_turns and work.n == 5 and len(centers) == 2:
+                    # The last two words fix disjoint centre orbits. Try the
+                    # other order to expose cancellations at both boundaries.
+                    for moves, route_stages in tuple(centre_candidates):
+                        cancel()
+                        reordered = route_stages[:-2] + route_stages[-2:][::-1]
+                        tokens = chain.from_iterable(stage.moves for stage in reordered)
+                        reordered_moves = _compress(tokens, work.n, inner_turns=True)
+                        if len(reordered_moves) < len(moves):
+                            centre_candidates.append((reordered_moves, reordered))
                 centre_candidates.sort(key=lambda candidate: len(candidate[0]))
             elif alternate_work.is_solved() and len(alternate_moves)<len(baseline_moves):
                 all_moves[:]=alternate_moves

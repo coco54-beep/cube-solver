@@ -32,10 +32,24 @@ def scrambled(seed,length):
 @pytest.mark.parametrize('seed',range(6))
 def test_visible_manual_state(seed,length):
     cube=visible_input(scrambled(seed,length));before=cube.colors
+    observed = {panel_key(p): c for p, c in zip(cube.world_panels(), cube._paints)}
     word=solve_pentacle(cube)
     assert cube.colors==before and not cube.history
+    assert len(word) <= 360
     replay=cube.clone();replay.apply_moves(word)
     assert replay.is_solved()
+    replay.apply_moves(move.inverse(360) for move in reversed(word))
+    assert {panel_key(p): c for p, c in zip(replay.world_panels(), replay._paints)} == observed
+
+
+def test_pentacle_retained_scramble_uses_the_same_physical_solver():
+    source = scrambled(37, 4)
+    entered = source.clone()
+    entered.history.clear()
+    assert source.history and not entered.history
+    word = solve_pentacle(entered)
+    assert solve_pentacle(source) == word
+    assert source.clone().apply_moves(word).is_solved()
 
 
 def test_group_resource():

@@ -110,6 +110,6 @@
   ],
   "success": true,
   "replay_solved": true,
-  "moves": 710,
-  "solve_seconds": 0.016
+  "moves": 432,
+  "solve_seconds": 0.219
 }

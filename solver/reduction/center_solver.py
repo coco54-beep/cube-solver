@@ -552,15 +552,7 @@ class CenterSolver4:
         dist_cache = {IDENT_CODE: 0}
 
         def _dist(c: int) -> Optional[int]:
-            if c in dist_cache:
-                return dist_cache[c]
-            par = self._table_lookup(c)
-            if par is None:
-                dist_cache[c] = None
-                return None
-            dd = _dist(_apply_side_inv(c, SIDE_INV_PERMS[par]))
-            dist_cache[c] = None if dd is None else dd + 1
-            return dist_cache[c]
+            return self._side_distance(c, dist_cache)
 
         moves: List[str] = []
         cur = code
@@ -586,6 +578,18 @@ class CenterSolver4:
             cur = _apply_side(cur, SIDE_MOVES[mi])
             d -= 1
         return moves
+
+    def _side_distance(self, code, distances):
+        """Read a Phase B distance through the existing parent table."""
+        if code not in distances:
+            parent = self._table_lookup(code)
+            if parent is None:
+                distances[code] = None
+            else:
+                prior = _apply_side_inv(code, SIDE_INV_PERMS[parent])
+                remaining = self._side_distance(prior, distances)
+                distances[code] = None if remaining is None else remaining + 1
+        return distances[code]
 
     def _descend_joint_seeded(
         self,

@@ -288,6 +288,7 @@ def solve_bandaged_cuboid(original, cancel=None, progress=None, seconds=None):
               (5.,(1.,1.,0.,1.)),(7.,(1.,1.,0.,2.)),(5.,(1.,0.,5.,1.)))
     if original.puzzle_kind not in ('camouflage_3','mirror_camouflage_3') or seconds is not None and seconds<10:
         return _search_bandaged_cuboid(original,cancel,progress,seconds)
+    backup = None
     from cube.cuboid import CuboidCube
     if isinstance(original,CuboidCube):
         # Always-legal half-cube turns absorb corner permutations. Search the
@@ -296,22 +297,43 @@ def solve_bandaged_cuboid(original, cancel=None, progress=None, seconds=None):
         from solver.camouflage_reduction import solve_octants
         remaining=deadline-monotonic()
         if remaining<=0:raise TimeoutError('cuboid.search_budget')
+        extended = False
         try:
             word=solve_octants(original,cancel,seconds=min(3.,remaining))
         except FileNotFoundError:
             word=None  # Optional acceleration data may be absent in old installs.
+        remaining=deadline-monotonic()
+        threshold = 34 if original.puzzle_kind == 'mirror_camouflage_3' else 40
+        if remaining > 0 and (word is None or len(word) > threshold):
+            extended = word is None and original.puzzle_kind == 'camouflage_3'
+            try:
+                shorter = solve_octants(original, cancel, seconds=min(14. if extended else .8, remaining),
+                                        maximum=72000 if extended else 12000, physical_cost=True)
+            except (FileNotFoundError,ValueError):
+                shorter=None
+            if shorter is not None and (word is None or len(shorter)<len(word)):
+                word=shorter
         if word is not None:
-            if progress:progress(1,1)
-            return word
+            if extended and len(word) > threshold:
+                backup = word
+            else:
+                if progress:progress(1,1)
+                return word
     context={}
-    for budget,weights in attempts:
+    for index,(budget,weights) in enumerate(attempts):
         if cancel and cancel():raise InterruptedError()
         remaining=deadline-monotonic()
-        if remaining<=0:raise TimeoutError('cuboid.search_budget')
+        if remaining<=0 or (backup is not None and index >= 3):
+            break
         try:
-            return _search_bandaged_cuboid(original,cancel,progress,min(budget,remaining),
+            word = _search_bandaged_cuboid(original,cancel,progress,min(budget,remaining),
                                            weights=weights,fast_fraction=1.,_context=context)
+            return min((word, backup), key=len) if backup is not None else word
         except TimeoutError:pass
+    if backup is not None:
+        if progress:
+            progress(1, 1)
+        return backup
     remaining=deadline-monotonic()
     if remaining<=0:raise TimeoutError('cuboid.search_budget')
     return _search_bandaged_cuboid(original,cancel,progress,None if seconds is None else remaining,

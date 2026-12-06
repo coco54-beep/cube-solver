@@ -112,6 +112,69 @@ def solver_data():
     return header,parents,group,indices
 
 
+@lru_cache(maxsize=1)
+def _root_rows():
+    from solver.polyhedral import inverse_word
+
+    _, _, group, _ = solver_data()
+    rows = tuple((point, tuple((int(slot), bytes(entry['permutation']),
+                                inverse_word(tuple(Move(*m) for m in entry['word']), 4))
+                               for slot, entry in row.items()))
+                 for point, row in zip(group['base'], group['transversals']))
+    return bytes(group['goal_colors']), rows
+
+
+def _root_candidates(cube, prefix, cancel):
+    from solver.cuboid_routes import frames
+    from solver.polyhedral import simplify
+    from solver.polyhedral_reduction import joined_length
+
+    wanted, rows = _root_rows()
+    candidates = {}
+    for back, slots in frames(cube.puzzle_kind):
+        by_colour = {wanted[i]: wanted[j] for i, j in enumerate(slots)}
+        mapped = bytearray(len(slots))
+        for i, j in enumerate(slots):
+            mapped[j] = by_colour[cube.colors[i]]
+        initial = bytes(mapped)
+        for width, penalty in ((12, 0), (24, 5), (40, 12)):
+            frontier = [(initial, ())]
+            for pivot, row in rows:
+                if cancel and cancel():
+                    raise InterruptedError()
+                if len(row) == 1 and not row[0][2]:
+                    frontier = [(state, word) for state, word in frontier if state[pivot] == wanted[pivot]]
+                    if frontier:
+                        continue
+                    break
+                children = {}
+                for state, word in frontier:
+                    for source, action, suffix in row:
+                        if state[source] != wanted[pivot]:
+                            continue
+                        child = bytes(map(state.__getitem__, action)) if suffix else state
+                        cost = joined_length(word, suffix, 4)
+                        if child not in children or cost < children[child][0]:
+                            children[child] = cost, word, suffix
+                if not children:
+                    break
+
+                def rank(state):
+                    cost = children[state][0]
+                    if penalty:
+                        cost += penalty * sum(a != b for a, b in zip(state, wanted))
+                    return cost
+
+                frontier = [(state, simplify(children[state][1] + children[state][2], 4))
+                            for state in sorted(children, key=rank)[:width]]
+            else:
+                word = min((word for state, word in frontier if state == wanted), key=len, default=None)
+                if word is not None:
+                    mapped_word = tuple(Move(back[m.axis], m.layer, m.amount) for m in word)
+                    candidates.setdefault(simplify(prefix + mapped_word, 4), None)
+    return sorted(candidates, key=len)
+
+
 def solve_cuboid442(cube,cancel=None,progress=None,*,seconds=None):
     if cancel and cancel():raise InterruptedError()
     if cube.is_solved():return ()
@@ -130,6 +193,22 @@ def solve_cuboid442(cube,cancel=None,progress=None,*,seconds=None):
         work.apply_move(MOVES[move]);prefix.append(MOVES[move]);index=state_index()
     if parents[index]!=254:raise ValueError('cuboid.replay_failed')
     if progress:progress(1,2)
+    def solves(word):
+        replay = cube.entered()
+        for move in word:
+            if cancel and cancel():
+                raise InterruptedError()
+            if not replay.can_apply(move):
+                return False
+            replay.apply_move(move)
+        return replay.is_solved()
+
+    if seconds is None:
+        for route in _root_candidates(work, tuple(prefix), cancel):
+            if solves(route):
+                if progress:
+                    progress(2, 2)
+                return route
     wanted=tuple(group['goal_colors']);colours=tuple(work.colors)
     begun=monotonic();nodes=0;seen=set()
     def visit(level,current):
@@ -152,10 +231,6 @@ def solve_cuboid442(cube,cancel=None,progress=None,*,seconds=None):
     factors=visit(0,colours)
     if factors is None:raise ValueError('cuboid.identity_unreachable')
     word=tuple(prefix)+tuple(Move(a,l,-n%4) for entry in factors for a,l,n in reversed(entry['word']))
-    replay=cube.entered()
-    for move in word:
-        if cancel and cancel():raise InterruptedError()
-        replay.apply_move(move)
-    if not replay.is_solved():raise ValueError('cuboid.replay_failed')
+    if not solves(word):raise ValueError('cuboid.replay_failed')
     if progress:progress(2,2)
     return word

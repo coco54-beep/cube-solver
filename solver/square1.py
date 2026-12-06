@@ -178,7 +178,29 @@ def _load_tables():
         return None
 
 
-def solve_square1(cube,cancel=None,progress=None,optimize_budget=.2,failed_limit=100000,hard_deadline=None):
+@lru_cache(maxsize=1)
+def _pattern_tables():
+    """Four edges and three corners, including both slice alignments."""
+    stride = 1680 * 336
+    try:
+        path = Path(__file__).parent / 'data' / 'square1_pruning.bin'
+        data = zlib.decompress(path.read_bytes())
+    except (OSError, zlib.error):
+        return None
+    if data[:8] != b'SQ1PAT01' or len(data) != 8 + 4 * 80640 + 8 * stride:
+        return None
+    ranks = []
+    for start in range(8, 8 + 4 * 80640, 80640):
+        row = array('H')
+        row.frombytes(data[start:start + 80640])
+        if sys.byteorder != 'little':
+            row.byteswap()
+        ranks.append(row)
+    depths = memoryview(data)[8 + 4 * 80640:]
+    return (*ranks, tuple(depths[i * stride:(i + 1) * stride] for i in range(8)))
+
+
+def solve_square1(cube,cancel=None,progress=None,optimize_budget=.45,failed_limit=100000,hard_deadline=None):
     cube.validate()
     if cube.is_solved():
         return ()
@@ -200,6 +222,18 @@ def solve_square1(cube,cancel=None,progress=None,optimize_budget=.2,failed_limit
         else:
             raise ValueError('square1.error.shape')
     index,st,sb,ss,sd,pt,pb,ps,pd=tables(cancel,progress)
+    patterns = _pattern_tables()
+    if patterns is not None:
+        edge_pattern, corner_pattern, edge_reflected, corner_reflected, depth_pattern = patterns
+
+    def permutation_bound(edge, corner, te, be, mid):
+        lower = max(pd[(edge << 1) | mid], pd[(corner << 1) | mid])
+        if patterns is None:
+            return lower
+        direct = depth_pattern[(te << 2) | (be << 1) | mid]
+        reflected = depth_pattern[((not be) << 2) | ((not te) << 1) | mid]
+        return max(lower, direct[336 * edge_pattern[edge] + corner_pattern[corner]] - 1,
+                   reflected[336 * edge_reflected[edge] + corner_reflected[corner]] - 1)
     shape=index.get(work.solver_shape())
     if shape is None or sd[shape]<0:
         raise ValueError('square1.error.shape')
@@ -216,16 +250,16 @@ def solve_square1(cube,cancel=None,progress=None,optimize_budget=.2,failed_limit
         visits+=1
         if visits%1024==0:
             _check(cancel)
-            if hard_deadline is not None and monotonic()>=hard_deadline:
-                raise TimeoutError()
             if deadline is not None and monotonic()>=deadline:
                 raise SearchBudgetExpired()
+            if hard_deadline is not None and monotonic()>=hard_deadline:
+                raise TimeoutError()
 
     def phase2(edge,corner,te,be,mid,remaining,last):
         tick()
         if remaining==0:
             return edge==corner==mid==0 and not te and be
-        if max(pd[(edge<<1)|mid],pd[(corner<<1)|mid])>remaining:
+        if permutation_bound(edge,corner,te,be,mid)>remaining:
             return False
         state=(edge<<21)|(corner<<5)|(te<<4)|(be<<3)|(mid<<2)|last
         seen=failed.get(state)
@@ -268,7 +302,7 @@ def solve_square1(cube,cancel=None,progress=None,optimize_budget=.2,failed_limit
         if set(edges)!=set(range(8)) or set(corners)!=set(range(8)):
             return False
         edge,corner=rank(edges),rank(corners)
-        lower=max(pd[(edge<<1)|mid],pd[(corner<<1)|mid])
+        lower=permutation_bound(edge,corner,te,be,mid)
         # Keep phase two bounded so one difficult square-shape candidate
         # cannot monopolise the search. Phase one tries other candidates.
         upper=17 if total_limit is None else min(17,total_limit-len(path))
@@ -316,8 +350,10 @@ def solve_square1(cube,cancel=None,progress=None,optimize_budget=.2,failed_limit
             best=tuple(path)
             if optimize_budget>0:
                 deadline=monotonic()+optimize_budget
+                if hard_deadline is not None:
+                    deadline=min(deadline, hard_deadline)
                 try:
-                    for shape_depth in range(depth,min(40,depth+4)):
+                    for shape_depth in range(depth,min(40,depth+6)):
                         while monotonic()<deadline:
                             total_limit=len(best)-1
                             if shape_depth>total_limit:break

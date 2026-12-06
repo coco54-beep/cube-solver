@@ -45,6 +45,78 @@ def test_app_short_reduction_from_entered_colours(kind, limit):
     assert len(result.moves) <= limit
 
 
+def test_four_by_four_revisits_centre_choices_for_a_long_solution(monkeypatch):
+    from scripts.audit_solvers import make_sample
+    from solver import solver4
+
+    entered, _ = make_sample('cube', 4, 55433)
+    monkeypatch.setattr(solver4, '_CENTER_BRANCH_MIN_STEPS', float('inf'))
+    monkeypatch.setattr(solver4, '_JOINT_CENTER_MIN_STEPS', float('inf'))
+    with monkeypatch.context() as baseline:
+        baseline.setattr(solver4, '_LONG_SOLUTION', float('inf'))
+        original = _app_solve_and_replay(entered)
+    improved = _app_solve_and_replay(entered)
+    assert len(improved.moves) <= len(original.moves) - 8
+
+
+def test_four_by_four_uses_a_shorter_solved_orientation():
+    from scripts.audit_solvers import make_sample
+
+    entered, _ = make_sample('cube', 4, 90144)
+    result = _app_solve_and_replay(entered)
+    assert result.move_count <= 60
+
+
+def test_four_by_four_rebuilds_wing_parity_from_entered_colors():
+    from solver.solver4 import _wing_perm_parity
+
+    cube = Cube4.solved()
+    cube.apply_move('r')
+    entered = _as_entered(cube)
+    assert _wing_perm_parity(entered) == 1
+
+
+def test_four_by_four_branches_from_entered_state_on_a_long_solve():
+    from scripts.audit_solvers import make_sample
+
+    entered, _ = make_sample('cube', 4, 19981)
+    result = _app_solve_and_replay(entered)
+    assert result.move_count <= 64
+
+
+def test_four_by_four_uses_both_inner_layers_without_rotating_the_cube():
+    from solver.solver4 import _rotation_free_moves
+
+    moves = ['R2', 'L2', 'U', "D'", 'F2', 'B2', '2R', "U'"]
+    input_cube = Cube4.solved()
+    input_cube.apply_moves([inverse_move(move) for move in reversed(moves)])
+    entered = _as_entered(input_cube)
+    shorter = _rotation_free_moves(moves)
+    assert len(shorter) == 5
+    assert shorter[0] == band_token(0, (1, -1), 180)
+    replay = entered.clone()
+    replay.apply_moves(shorter)
+    assert replay.is_solved()
+    replay.apply_moves([inverse_move(move) for move in reversed(shorter)])
+    assert replay.cubies == entered.cubies
+
+
+def test_four_by_four_joint_centres_keep_valid_wing_parity():
+    from scripts.audit_solvers import make_sample
+    from solver.reduction.center_solver import centers_solved
+    from solver.reduction.joint_centres import centre_words
+    from solver.solver4 import _wing_perm_parity
+
+    entered, _ = make_sample('cube', 4, 90331)
+    options = centre_words(entered, _wing_perm_parity(entered), None)
+    assert len(options) > 1
+    for word in options:
+        replay = entered.clone()
+        replay.apply_moves(word)
+        assert centers_solved(replay)
+        assert _wing_perm_parity(replay) == 0
+
+
 @pytest.mark.parametrize(('kind', 'sequence', 'max_steps'), [
     (Cube4, ('r', "L'", "u'", 'F', 'd', 'R2', 'x'), 6),
     (Cube5, ('r', 'U', 'f', "R'", 'u2'), 5),

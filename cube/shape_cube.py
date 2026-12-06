@@ -121,6 +121,10 @@ class AxisCube(MastermorphixCube):
     def solved(cls,palette=PALETTE,n=3):
         return cls({p:make_piece(p,p,IDENTITY,n) for p in positions_for_order(n)},palette,n)
 
+    @property
+    def supports_inner_bands(self):
+        return self.n == 4
+
     def is_solved(self):
         return set(self.cubies)==set(self.positions) and physical_signature(self)==physical_signature(type(self).solved(self.palette,self.n))
 

@@ -120,8 +120,40 @@ def _solve_shape(cube, original, cancel_event, budget):
         replay.apply_moves(candidate)
         if replay.is_solved():
             best = candidate
+    if len(best) > 22 and budget > 0:
+        from solver.shape_cube import _shorter_visible_centres
+
+        best = _shorter_visible_centres(cube, best, min(.7, budget), cancelled,
+                                       endings=_center_endings(cube.shape_kind), replay_cube=original)
     return SolveResult(True, best, '', int((perf_counter() - started) * 1000), len(best),
                        [SolveStage('shape.body_centres', 'shape.body_centres', list(best))])
+
+
+def _high_mirror(cube, cancel_event, progress_callback):
+    from solver.shape_cube import _replays_shape, solve_four_layer_shell
+    if cube.n == 4:
+        return solve_four_layer_shell(cube, cancel_event, progress_callback,
+                                      piece_classes={position:position for position in cube.positions})
+
+    from cube.cubie_model import Cubie
+    from solver.solver_n import solve_nxn
+
+    cubies={position:Cubie(piece.home,position,dict(piece.stickers))
+            for position,piece in cube.cubies.items()}
+    if cube.n == 5:
+        from cube.cube5 import Cube5
+        from solver.solver5 import solve_5x5
+
+        candidate=solve_5x5(Cube5(cubies),cancel_event,progress_callback,inner_turns=True)
+    else:
+        from cube.cube_n import CubeN
+
+        candidate=solve_nxn(CubeN(cubies,cube.n),cancel_event,progress_callback,
+                            direct_inner_turns=True)
+    cancelled=lambda:cancel_event is not None and cancel_event.is_set()
+    if candidate.success and _replays_shape(cube,candidate.moves,cancelled):
+        return candidate
+    return solve_nxn(cube,cancel_event,progress_callback)
 
 
 def solve_mirror(cube,cancel_event=None,progress_callback=None,optimize_budget=.6):
@@ -145,7 +177,7 @@ def solve_mirror(cube,cancel_event=None,progress_callback=None,optimize_budget=.
         from solver.solver2 import solve_2x2_facelets
         result=solve_2x2_facelets(cubies_to_facelets(cube.cubies,2),cancel_event=cancel_event)
     elif cube.n==3:
-        from solver.solver3 import solve_3x3
+        from solver.solver3 import short_body_words,solve_3x3
         facelets = cubies_to_facelets(cube.cubies, 3)
         result=solve_3x3(facelets)
         if result.success and len(result.moves) > 18 and optimize_budget > 0:
@@ -164,9 +196,24 @@ def solve_mirror(cube,cancel_event=None,progress_callback=None,optimize_budget=.
                 check.apply_moves(candidate.moves)
                 if check.is_solved():
                     result = candidate
+            if result.move_count>18:
+                from solver.result import SolveResult,SolveStage
+                from solver.shape_cube import _replays_shape
+
+                cancelled=lambda:cancel_event is not None and cancel_event.is_set()
+                words=short_body_words(facelets,optimize_budget,cancelled,max_length=19)
+                for word in sorted(words,key=lambda word:(len(word),word)):
+                    if len(word)>=result.move_count:
+                        break
+                    if _replays_shape(cube,word,cancelled):
+                        moves=list(word)
+                        result=SolveResult(True,moves,'',0,len(moves),
+                                           [SolveStage('twophase','twophase',moves)])
+                        break
     else:
-        from solver.solver_n import solve_nxn
-        result=solve_nxn(cube,cancel_event=cancel_event,progress_callback=progress_callback)
+        result=_high_mirror(cube,cancel_event,progress_callback)
+        result.elapsed_ms=int((perf_counter()-started)*1000)
+        return result
     if result.success:
         replay=cube.clone()
         replay.apply_moves(result.moves)

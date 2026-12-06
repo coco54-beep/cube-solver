@@ -14,10 +14,11 @@ def asset():
 
 def solve_starminx(cube,cancel=None,progress=None):
     from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
+    from solver.solution_loops import shorten_polyhedral_word
 
     best = _solve_starminx(cube, cancel, progress)
     if len(best) < 128:
-        return best
+        return shorten_polyhedral_word(cube, best, cancel)
     goal = [sticker.face for sticker in cube.geometry.stickers]
     certified = {axes for axes, _ in _turn_rotations(cube.puzzle_kind, cube.n)}
     rotations = _slot_rotations(cube.puzzle_kind, cube.n)
@@ -45,10 +46,74 @@ def solve_starminx(cube,cancel=None,progress=None):
             replay.apply_move(move)
         if replay.is_solved():
             best = candidate
+    best = shorten_polyhedral_word(cube, best, cancel)
+    try:
+        preparations = _edge_preparations(cube, cancel)
+    except ValueError:
+        return best
+    for prefix in preparations:
+        try:
+            candidate = _solve_starminx(cube, cancel, prefix=prefix)
+        except ValueError:
+            continue
+        candidate = shorten_polyhedral_word(cube, candidate, cancel)
+        if len(candidate) < len(best):
+            best = candidate
     return best
 
 
-def _solve_starminx(cube,cancel=None,progress=None):
+def _edge_state(cube, slots):
+    local = {s: i for i, s in enumerate(slots)}
+    labels = identify(cube)
+    state = [None] * len(slots)
+    for home in slots:
+        state[local[labels[home]]] = local[home]
+    return state
+
+
+def _edge_word(state, data, cancel):
+    result = []
+    for k, row in zip(data['base'], data['transversals']):
+        if cancel and cancel():
+            raise InterruptedError()
+        record = row.get(str(state.index(k)))
+        if record is None:
+            raise ValueError('Starminx edge state is unreachable')
+        state = [state[i] for i in record['permutation']]
+        result.extend(inverse_word(tuple(Move(*m) for m in record['word']), 5))
+    return simplify(result, 5)
+
+
+def _edge_preparations(cube, cancel):
+    from solver.polyhedral_optimize import _atoms
+
+    data = asset()
+    slots = tuple(data['slots'])
+    local = {s: i for i, s in enumerate(slots)}
+    g = cube.geometry
+    state = _edge_state(cube, slots)
+    routes = set()
+    for move in _atoms(cube):
+        if cancel and cancel():
+            raise InterruptedError()
+        pull = g.inverse_permutation(move)
+        shifted = [state[local[pull[s]]] for s in slots]
+        routes.add(simplify((move,) + _edge_word(shifted, data, cancel), 5))
+    core = set(slots)
+    petals = [i for i in range(len(cube.colors)) if i not in core]
+    ranked = []
+    for word in sorted(routes, key=lambda word: (len(word), tuple((m.axis,m.layer,m.amount) for m in word)))[:8]:
+        work = cube.entered()
+        for move in word:
+            if cancel and cancel():
+                raise InterruptedError()
+            work.apply_move(move)
+        misplaced = sum(work.colors[s] != g.stickers[s].face for s in petals)
+        ranked.append((len(word) + 4 * misplaced, word))
+    return [word for _, word in sorted(ranked, key=lambda row: row[0])[:2]]
+
+
+def _solve_starminx(cube,cancel=None,progress=None,*,prefix=None):
     from solver.expanded_polyhedra import validate_expanded
     from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word,costed_cycle_word
     from solver.nxn_orbits import three_cycles
@@ -59,17 +124,10 @@ def _solve_starminx(cube,cancel=None,progress=None):
     g=cube.geometry;data=asset()
     if data.get('version')!=1 or data.get('geometry')!=geometry_key(g):
         raise ValueError('Starminx edge data does not match its mechanism')
-    slots=tuple(data['slots']);local={s:i for i,s in enumerate(slots)}
-    labels=identify(cube);state=[None]*len(slots)
-    for home in slots:state[local[labels[home]]]=local[home]
-    work=cube.entered();solution=[]
-    for k,row in zip(data['base'],data['transversals']):
-        check();beta=state.index(k);rec=row.get(str(beta))
-        if rec is None:raise ValueError('Starminx edge state is unreachable')
-        state=[state[i] for i in rec['permutation']]
-        word=inverse_word(tuple(Move(*m) for m in rec['word']),5)
-        for move in word:check();work.apply_move(move)
-        solution.extend(word)
+    slots=tuple(data['slots'])
+    solution = list(_edge_word(_edge_state(cube, slots), data, cancel) if prefix is None else prefix)
+    work=cube.entered()
+    for move in solution:check();work.apply_move(move)
     if any(work.colors[s]!=g.stickers[s].face for s in slots):
         raise ValueError('Starminx edge replay failed')
     if progress:progress(1,2)

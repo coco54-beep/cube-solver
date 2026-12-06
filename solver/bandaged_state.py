@@ -318,6 +318,7 @@ def solve_fused(cube,cancelled=None):
                 state[identities[cubie.home,color]]=slots[cubie.pos,normal]
     except KeyError:raise ValueError('bandage.entry_layout') from None
     if sorted(state)!=list(range(len(atoms))):raise ValueError('bandage.entry_layout')
+    entered = tuple(state)
     word=list(prefix)
     for base,orbit in zip(table['base'],table['transversals']):
         if cancelled and cancelled():raise InterruptedError()
@@ -329,9 +330,96 @@ def solve_fused(cube,cancelled=None):
         for token in reversed(entry['word']):
             word.append(token if token.endswith('2') else token[:-1] if token.endswith("'") else token+"'")
     if state!=list(range(len(atoms))):raise ValueError('bandage.state_unreachable')
+    if len(word) > 20:
+        shorter = _short_fused_route(entered, cancelled)
+        if shorter is not None and len(prefix) + len(shorter) < len(word):
+            word = list(prefix) + list(shorter)
     replay=cube.clone()
     for token in word:
         if cancelled and cancelled():raise InterruptedError()
         replay.apply_move(token)
     if not replay.is_solved():raise ValueError('bandage.search_replay')
     return word
+
+
+@lru_cache(maxsize=1)
+def _fused_routes():
+    import numpy as np
+
+    grid = model('fused_cube')
+    data = fused_table()
+    atoms = tuple((tuple(h),tuple(n),c) for h,n,c in data['atoms'])
+    slots = {(h,n):i for i,(h,n,c) in enumerate(atoms)}
+    actions = []
+    for move in grid.moves:
+        root = grid.base.clone()
+        root.apply_move(move)
+        images = {}
+        for c in root.cubies.values():
+            for normal,color in c.stickers.items():
+                images[c.home,color] = slots[c.pos,normal]
+        actions.append([images[h,color] for h,normal,color in atoms])
+    levels = []
+    from solver.polyhedral import inverse
+    from solver.bandaged_reduction import inverse_word
+    for point, row in zip(data['base'], data['transversals']):
+        pullbacks = np.zeros((len(atoms), len(atoms)), dtype=np.uint8)
+        words = {}
+        for target, entry in row.items():
+            target = int(target)
+            pullbacks[target] = inverse(entry['permutation'])
+            words[target] = inverse_word(entry['word'])
+        levels.append((point, pullbacks, words))
+    return grid.moves, np.asarray(actions, dtype=np.uint8), tuple(levels)
+
+
+def _short_fused_route(entered, cancel):
+    import numpy as np
+    from solver.bandaged_cube import _combine_bandaged
+    from solver.bandaged_reduction import inverse_word
+
+    moves, actions, levels = _fused_routes()
+    state = np.asarray(entered, dtype=np.uint8)
+    options = {state.tobytes(): ((), state)}
+    frontier = [((), state)]
+    for depth in range(3):
+        following = []
+        for prefix, current in frontier:
+            if cancel and cancel():
+                raise InterruptedError()
+            for move, child in zip(moves, actions[:, current]):
+                if prefix and prefix[-1][0] == move[0]:
+                    continue
+                key = child.tobytes()
+                if key in options:
+                    continue
+                record = (*prefix, move), child
+                following.append(record)
+                options[key] = record
+        frontier = following
+    prefixes = tuple(options.values())
+    normal = np.asarray([current for _, current in prefixes])
+    forward_count = len(normal)
+    states = np.concatenate((normal, np.argsort(normal, axis=1)), axis=0)
+    choices = []
+    for point, pullbacks, words in levels:
+        if cancel and cancel():
+            raise InterruptedError()
+        chosen = states[:, point]
+        choices.append(chosen)
+        states = pullbacks[chosen[:, None], states]
+    goal = np.arange(len(entered))
+    best = None
+    for i in np.flatnonzero(np.all(states == goal, axis=1)):
+        if cancel and cancel():
+            raise InterruptedError()
+        try:
+            tail = tuple(move for chosen, (_, _, words) in zip(choices, levels) for move in words[chosen[i]])
+        except KeyError:
+            continue
+        if i >= forward_count:
+            tail = inverse_word(tail)
+        candidate = _combine_bandaged(prefixes[i % forward_count][0] + tail)
+        if best is None or len(candidate) < len(best):
+            best = candidate
+    return best

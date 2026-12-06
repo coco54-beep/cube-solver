@@ -4,7 +4,8 @@ from cube.butterflower_aligned import AlignedButterflower,generators,source_key,
 from solver.flower_copter import FlowerColourSolver
 
 _profile=FlowerColourSolver(ButterflowerCube,AlignedButterflower,generators,source_key,expand,observed_colors,
-                            'butterflower_colour_group.bin',complete_group=False)
+                            'butterflower_colour_group.bin',complete_group=False,
+                            physical_leaf_costs=True,short_routes=True)
 validate=_profile.validate
 solve_colours=_profile.solve_colours
 

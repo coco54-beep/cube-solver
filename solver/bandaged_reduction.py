@@ -84,6 +84,113 @@ def locate(key,header,blob):
     return lo if lo<header['count'] and blob[lo*width:lo*width+width]==target else None
 
 
+def _layout_return(grid, index, header, blob):
+    word = []
+    count = header['count']
+    width = header.get('key_bytes', 14)
+    while True:
+        parent = struct.unpack_from('<I', blob, count * width + index * 4)[0]
+        if parent == 0xffffffff:
+            return tuple(word)
+        move = blob[count * (width + 4) + index]
+        word.extend(inverse_word((grid.moves[move],)))
+        index = parent
+
+
+@lru_cache(maxsize=9)
+def _colour_rows(kind, enriched):
+    import numpy as np
+    from solver.fixed_slot_routes import RouteRow
+
+    _, _, data = assets(kind)
+    table = []
+    alternatives = data.get('alternate_transversals') if enriched else None
+    if alternatives is None:
+        alternatives = ({},) * len(data['base'])
+    for point, row, extra in zip(data['base'], data['transversals'], alternatives):
+        entries = (*row.items(), *extra.items())
+        targets = tuple(int(index) for index, _ in entries)
+        actions = np.asarray([entry['permutation'] for _, entry in entries], dtype=np.uint8)
+        words = tuple(inverse_word(entry['word']) for _, entry in entries)
+        table.append(RouteRow(point, (), actions, np.asarray(targets, dtype=np.intp),
+                              np.fromiter(map(len, words), dtype=np.int32), words))
+    return tuple(table)
+
+
+def _other_routes(cube, g, start, header, blob, data, prefix, current, best, cancel):
+    import numpy as np
+    from cube.notation import parse_move_full
+    from solver.cuboid_search import packed_turn
+    from solver.fixed_slot_routes import _beam
+    from solver.bandaged_cube import _combine_bandaged
+
+    grid = g.grid
+    goal = np.fromiter((ord(c) for _, _, c in g.atoms), dtype=np.uint8)
+    atom_indices = {parse_move_full(token): i for i, token in enumerate(grid.moves)}
+    opens = [(start, ())]
+    for state, move in grid.children(start):
+        opens.append((state, (grid.moves[move],)))
+    for state, lead in tuple(opens[1::2]):
+        opens.extend((child, (*lead, grid.moves[m])) for child, m in grid.children(state)
+                     if grid.moves[m][0] != lead[-1][0])
+    plans = {bytes(map(ord, current)): prefix}
+    for state, word in opens[:120]:
+        if cancel and cancel():
+            raise InterruptedError()
+        index = locate(g.key(state), header, blob)
+        if index is None:
+            continue
+        tail = _layout_return(grid, index, header, blob)
+        for token in tail:
+            state = packed_turn(state, grid.actions[atom_indices[parse_move_full(token)]])
+        colours = bytearray(len(goal))
+        for unit, encoded in enumerate(state):
+            pose = encoded - (unit % 8) * 24
+            for home, slot in zip(g.homes[unit], g.images[unit][pose]):
+                colours[slot] = int(goal[home])
+        key = bytes(colours)
+        route = tuple(_combine_bandaged(word + tail))
+        if key not in plans or len(route) < len(plans[key]):
+            plans[key] = route
+    shortlist = sorted(plans.items(), key=lambda item: len(item[1]) +
+                       2 * sum(actual != expected for actual, expected in zip(item[0], goal)))[:48]
+    variants = [(colors, word, influence) for colors, word in shortlist for influence in (0, 4, 9)]
+    states = np.asarray([np.frombuffer(state, dtype=np.uint8) for state, _, _ in variants])
+    costs = np.fromiter((len(word) for _, word, _ in variants), dtype=np.int32)
+    weights = np.fromiter((influence for _, _, influence in variants), dtype=np.int32)
+    # Score old and enriched rows separately so a new formula cannot crowd
+    # out routes with more opportunities for physical cancellation.
+    families = (False, True) if data.get('alternate_transversals') else (False,)
+    finalists = [tuple(best)]
+    for enriched in families:
+        rows = _colour_rows(cube.puzzle_kind, enriched)
+        candidates = []
+        for group, choices in _beam(rows, goal, states, costs, weights, 7, cancel):
+            word = variants[group][1] + tuple(move for row, choice in zip(rows, choices) for move in row.words[choice])
+            candidates.append(tuple(_combine_bandaged(word)))
+        finalists.extend(sorted(dict.fromkeys(candidates), key=len)[:3])
+    if cube.n == 4:
+        from solver.bandaged_routes import shorten_grid_path
+        from solver.solver_n import _compress
+
+        expanded = []
+        for word in dict.fromkeys(finalists):
+            shorter = shorten_grid_path(cube, word, cancel)
+            expanded.extend((word, shorter, tuple(_compress(shorter, 4, inner_turns=True))))
+        finalists = expanded
+    for word in sorted(dict.fromkeys(finalists), key=len):
+        if cancel and cancel():
+            raise InterruptedError()
+        trial = cube.clone()
+        try:
+            trial.apply_moves(word)
+        except ValueError:
+            continue
+        if trial.is_solved():
+            return word
+    return best
+
+
 def solve_bandage_reduction(cube,cancel=None,seconds=None):
     if cancel and cancel():raise InterruptedError()
     if cube.is_solved():return []
@@ -91,13 +198,7 @@ def solve_bandage_reduction(cube,cancel=None,seconds=None):
     work=cube.clone();work.history=[];state=grid.encode(work)
     index=locate(g.key(state),header,blob)
     if index is None:raise ValueError('bandage.state_unreachable')
-    prefix=[];count=header['count'];width=header.get('key_bytes',14)
-    while True:
-        if cancel and cancel():raise InterruptedError()
-        parent=struct.unpack_from('<I',blob,count*width+index*4)[0]
-        if parent==0xffffffff:break
-        move=blob[count*(width+4)+index]
-        prefix.extend(inverse_word((grid.moves[move],)));index=parent
+    prefix=_layout_return(grid,index,header,blob)
     for move in prefix:
         if cancel and cancel():raise InterruptedError()
         work.apply_move(move)
@@ -124,7 +225,9 @@ def solve_bandage_reduction(cube,cancel=None,seconds=None):
         return None
     factors=visit(0,colours)
     if factors is None:raise ValueError('bandage.state_unreachable')
-    word=prefix+[m for entry in factors for m in inverse_word(entry['word'])]
+    word=list(prefix)+[m for entry in factors for m in inverse_word(entry['word'])]
+    if len(word) > 18 and seconds is None:
+        word = _other_routes(cube, g, state, header, blob, data, prefix, colours, word, cancel)
     replay=cube.clone()
     for move in word:
         if cancel and cancel():raise InterruptedError()

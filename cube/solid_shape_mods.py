@@ -86,6 +86,10 @@ class SolidShapeCube(AxisCube):
         from cube.mastermorphix import make_piece,IDENTITY,positions_for_order
         return cls({p:make_piece(p,p,IDENTITY,n) for p in positions_for_order(n)},palette,n)
 
+    @property
+    def supports_inner_bands(self):
+        return self.n == 4
+
 
 class TrajberCube(SolidShapeCube):
     puzzle_kind='trajber'

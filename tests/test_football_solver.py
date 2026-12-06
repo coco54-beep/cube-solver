@@ -38,15 +38,16 @@ def test_football_solution_replays_and_stays_compact(order, seed, turns, limit):
     assert len(solution) < limit
 
 
-def test_fifth_order_alternate_cycles_preserve_the_finished_orbits():
+@pytest.mark.parametrize('order', (3, 5))
+def test_alternate_cycles_preserve_the_finished_orbits(order):
     from solver.football import _assets
     from solver.polyhedral import apply_word, piece_orbits
     from cube.polyhedral import Move
 
-    cube = PolyhedralPuzzle('football', 5)
+    cube = PolyhedralPuzzle('football', order)
     geometry = cube.geometry
-    orbits = piece_orbits('football', 5)
-    original = _assets()['5']
+    orbits = piece_orbits('football', order)
+    original = _assets()[str(order)]
     schedule = original['alternate_schedule']
     assert set(schedule['order']) == set(original['order'])
     assert sum(len(row['word']) for row in schedule['cycles'].values()) < sum(
@@ -61,6 +62,7 @@ def test_fifth_order_alternate_cycles_preserve_the_finished_orbits():
         assert {p for p in orbits[index] if any(action[s] != s for s in geometry.pieces[p])} == set(base)
         for a, b in zip(base, base[1:] + base[:1]):
             assert {action[s] for s in geometry.pieces[a]} == set(geometry.pieces[b])
+        assert all(action[action[action[s]]] == s for p in orbits[index] for s in geometry.pieces[p])
         fixed.update(s for p in orbits[index] for s in geometry.pieces[p])
 
 

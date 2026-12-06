@@ -13,6 +13,9 @@ validate=_profile.validate
 solve_colours=_profile.solve_colours
 
 
+_OBSERVED_ATTEMPT_SECONDS = 4.
+
+
 def solve(cube, cancel=None, progress=None, seconds=60.):
     deadline = monotonic() + seconds
 
@@ -24,6 +27,19 @@ def solve(cube, cancel=None, progress=None, seconds=60.):
 
     guard()
     recorded = solve_recorded_turns(cube, guard)
-    if recorded is not None:
+    if recorded is None:
+        return _profile.solve(cube, cancel, progress, max(0., deadline - monotonic()), aligned_first=True)
+    if not recorded:
         return recorded
-    return _profile.solve(cube, cancel, progress, max(0., deadline - monotonic()))
+
+    # The undo path may expand every circuit in the scramble. Try solving
+    # the observed pose and colours as well, with a short budget because a
+    # legal jumble can lie outside the constructive solver's closed group.
+    budget = min(_OBSERVED_ATTEMPT_SECONDS, deadline - monotonic())
+    if budget <= 0:
+        return recorded
+    try:
+        observed = _profile.solve(cube, cancel, progress, budget, aligned_first=True)
+    except (TimeoutError, ValueError):
+        return recorded
+    return observed if len(observed) <= len(recorded) else recorded

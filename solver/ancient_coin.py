@@ -5,6 +5,15 @@ from solver.polyhedral import identify,piece_orbits,simplify,apply_word
 
 def solve_ancient_coin(cube,cancel=None,progress=None):
     identify(cube)
+    if cube.is_solved():
+        return ()
+    from solver.coin_routes import short_coin_word
+
+    shorter = short_coin_word(cube, cancel)
+    if shorter is not None and len(shorter) <= 65:
+        if progress:
+            progress(1, 1)
+        return shorter
     work=cube.entered();g=work.geometry;solution=[]
     for axis in range(6,14):
         if cancel and cancel():raise InterruptedError()
@@ -39,4 +48,5 @@ def solve_ancient_coin(cube,cancel=None,progress=None):
     solution.extend(word)
     if not work.is_solved():raise ValueError('Ancient Coin solution replay failed')
     if progress:progress(1,1)
-    return simplify(solution,12)
+    word = simplify(solution, 12)
+    return min((word, shorter), key=len) if shorter is not None else word

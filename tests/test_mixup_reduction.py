@@ -183,6 +183,33 @@ def test_shortened_mixup_stages_reorient_subsequent_turns():
     assert restored_shape.apply_moves(tail).is_solved()
 
 
+def test_parallel_mixup_turns_combine_when_the_wide_cut_is_legal():
+    from solver.mixup_shortcuts import pack_parallel_turns
+
+    cube = MixupCube('mixup_333')
+    shape = (Move(0, 0, 2), Move(0, 1, 2))
+    tail = (Move(0, 2, 4), Move(1, 0, 2))
+    packed_shape, packed_tail = pack_parallel_turns(cube, (shape, tail))
+    assert packed_shape == (MixupSliceMove(0, 0, 2, (0, 1)),)
+    assert packed_tail == tail
+    assert cube.clone().apply_moves(packed_shape).frames == cube.clone().apply_moves(shape).frames
+    assert cube.clone().apply_moves(packed_shape + packed_tail).frames == cube.clone().apply_moves(shape + tail).frames
+
+
+def test_mixup_same_physical_state_same_solution_with_history():
+    from solver.mixup import solve_mixup
+
+    cube = MixupCube('mixup_333')
+    cube.apply_move(Move(0, 1, 1))
+    cube.apply_move(Move(0, 0, 2))
+    entered = MixupCube(cube.puzzle_kind, cube.frames)
+    assert cube.history and not entered.history
+    direct = solve_mixup(entered)
+    with_history = solve_mixup(cube)
+    assert direct.success and with_history.moves == direct.moves
+    assert cube.clone().apply_moves(direct.moves).is_solved()
+
+
 def test_wide_and_whole_tokens_use_simultaneous_layers():
     cube=MixupCube('mixup_344')
     for token in ('r','u',"x'",'y2'):
@@ -370,3 +397,32 @@ def test_deformed_mixup_344_observation_reaches_a_verified_solution():
     assert result.success and cube.frames == original
     assert cube.clone().apply_moves(result.moves).is_solved()
     assert len(result.moves) <= 780
+
+
+@pytest.mark.parametrize('kind,fixture,limit', (
+    ('mixup_334', 'reports/input-audit/2026-10-22/fresh-manual-inputs/mixup_334-221023.json', 370),
+    ('mixup_344', 'reports/input-audit/2026-10-22/fresh-manual-inputs/mixup_344-221023.json', 400),
+    ('mixup_444', 'reports/optimization/2026-10-26/deep-isolated/inputs/mixup_444-20261104-30.json', 12),
+    ('mixup_plus_444', 'reports/optimization/2026-10-26/deep-isolated/inputs/mixup_plus_444-20261104-100.json', 740),
+))
+def test_short_pairing_solves_saved_visible_states(kind, fixture, limit):
+    from cube.articulated_observation import ObservationDraft, match_observations
+    from cube.mixup_entry import MixupEntryDraft
+    from services.solve_service import CancelToken, SolveService
+
+    stored = json.loads((Path(__file__).resolve().parents[1] / fixture).read_text(encoding='utf-8'))
+    draft = (MixupEntryDraft(kind, stored).observations() if 'blocks' in stored
+             else ObservationDraft(kind, stored))
+    entered = match_observations(draft, seconds=20.).cube
+    assert entered is not None and not entered.history
+    original = entered.frames
+    outcomes = []
+    SolveService()._run(entered, outcomes.append, None, CancelToken())
+    result, = outcomes
+    assert result.success, result.message
+    assert len(result.moves) <= limit
+    assert result.moves == [move for stage in result.stages for move in stage.moves]
+    replay = entered.clone().apply_moves(result.moves)
+    assert replay.is_solved()
+    replay.apply_moves(move.inverse(8) for move in reversed(result.moves))
+    assert replay.frames == original == entered.frames

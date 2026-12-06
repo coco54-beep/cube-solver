@@ -22,6 +22,25 @@ def prepared_cycles(cube, targets):
                 tuple(record['cycles'][str(i)]['base'])) for i in targets}
 
 
+def finish_orbit(cube, index, primitive, base, cancel=None, *, prefix=()):
+    from solver.polyhedral import identify, piece_orbits
+    from solver.polyhedral_reduction import Transports, orbit_word
+
+    geometry = cube.geometry
+    orbit = piece_orbits('super_ivy', 3)[index]
+    labels = identify(cube, only={index})
+    positions = {piece: i for i, piece in enumerate(orbit)}
+    destination = [None] * len(orbit)
+    for home in orbit:
+        point = geometry.stickers[labels[geometry.pieces[home][0]]].piece
+        destination[positions[point]] = positions[home]
+    if destination == list(range(len(orbit))):
+        return ()
+    transport = Transports(cube, orbit, base, cancel, both_directions=True)
+    return orbit_word(transport, orbit, destination, primitive, prefix,
+                      alternatives=len(geometry.pieces[orbit[0]]) == 1, search_budget=.04)
+
+
 def solve_super_ivy(cube, cancel=None, progress=None):
     """Edges, centres, then both leaf orbits; preserve each finished stage.
 
@@ -29,7 +48,6 @@ def solve_super_ivy(cube, cancel=None, progress=None):
     turns needed to move edges while preserving every leaf and centre.
     """
     from solver.polyhedral import identify, piece_orbits, simplify
-    from solver.polyhedral_reduction import Transports, orbit_word
     record = prepared()
     work = cube.entered()
     g = work.geometry
@@ -43,22 +61,9 @@ def solve_super_ivy(cube, cancel=None, progress=None):
             raise InterruptedError()
         if progress:
             progress(stage, len(orbits))
-        orbit = orbits[index]
-        state = identify(work, only={index})
-        positions = {piece: i for i, piece in enumerate(orbit)}
-        destination = [None] * len(orbit)
-        for home in orbit:
-            pos = g.stickers[state[g.pieces[home][0]]].piece
-            destination[positions[pos]] = positions[home]
-        if destination == list(range(len(orbit))):
-            continue
         macro = record['staged'][str(index)]
         primitive = tuple(Move(*m) for m in macro['word'])
-        transport = Transports(work, orbit, tuple(macro['base']), cancel,
-                               both_directions=True)
-        word = orbit_word(transport, orbit, destination, primitive, solution,
-                          alternatives=len(g.pieces[orbit[0]]) == 1,
-                          search_budget=.04)
+        word = finish_orbit(work, index, primitive, tuple(macro['base']), cancel, prefix=solution)
         for move in word:
             if cancel and cancel():
                 raise InterruptedError()

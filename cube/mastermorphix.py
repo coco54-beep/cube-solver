@@ -334,8 +334,15 @@ def _all_positions(n):
 
 @lru_cache(maxsize=16)
 def _inner_positions(n, axis):
+    # Only the six fixed face centres stay put. On larger odd cubes the
+    # middle slice also carries movable centres on its four surrounding faces.
     return frozenset(p for p in positions_for_order(n)
-                     if p[axis] == 0 and position_kind(p) != "center")
+                     if p[axis] == 0 and sum(v != 0 for v in p) > 1)
+
+
+@lru_cache(maxsize=128)
+def _band_positions(n, axis, layers):
+    return frozenset(p for p in positions_for_order(n) if p[axis] in layers)
 
 
 class MastermorphixCube(Cube3):
@@ -358,6 +365,13 @@ class MastermorphixCube(Cube3):
 
     def clone(self):
         return type(self)({p: c.clone() for p, c in self.cubies.items()}, self.palette, self.n)
+
+    @property
+    def supports_inner_bands(self):
+        return type(self) is MastermorphixCube and self.n >= 4
+
+    def _rotate_layers(self, axis, layers, rot):
+        self._rotate_pieces(rot, _band_positions(self.n, axis, tuple(sorted(layers))))
 
     def _apply_single_quarter(self, label, layers):
         if label in WHOLE_CUBE:

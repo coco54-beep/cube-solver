@@ -46,8 +46,12 @@ def catalogue():
     """Read catalogue constants without importing Kivy or launching a window."""
     path = ROOT / 'ui/screens/irregular_directory_screen.py'
     tree = ast.parse(path.read_text(encoding='utf-8-sig'))
-    env = {'tuple': tuple, 'range': range}
-    allowed = {'PUZZLES', 'SPECIAL_PUZZLES', 'ORDERS', 'IMPLEMENTED_ORDERS'}
+    from cube.articulated import MIXUP_MODELS, TANGRAM_MODELS
+    from cube.cube_n import MAX_N
+    env = {'tuple': tuple, 'range': range, 'MAX_N': MAX_N,
+           'MIXUP_MODELS': MIXUP_MODELS, 'TANGRAM_MODELS': TANGRAM_MODELS}
+    allowed = {'PUZZLES', 'SPECIAL_PUZZLES', 'ORDERS', 'IMPLEMENTED_ORDERS',
+               'PENROSE_SERIES', 'BANDAGED_SERIES', 'MOSAIC_SERIES', 'IVY_SERIES'}
     for node in tree.body:
         assignment = (isinstance(node, ast.Assign) and
                       any(isinstance(t, ast.Name) and t.id in allowed for t in node.targets))
@@ -63,7 +67,15 @@ def catalogue():
     cases = [('cube', n) for n in range(2, MAX_N + 1)]
     for kind in env['PUZZLES'] + env['SPECIAL_PUZZLES']:
         cases.extend((kind, n) for n in orders.get(kind, (3,)))
-    return sorted(set(cases), key=lambda c: (c[1], c[0]))
+    # The worker CLI encodes the order as an int; catalogue-only variants such
+    # as 'mf8_bauhinia_minx' cannot be dispatched through it yet.
+    cases = [(kind, n) for kind, n in cases if isinstance(n, int)]
+
+    def _order_key(case):
+        kind, n = case
+        return (0, n, kind) if isinstance(n, int) else (1, 0, str(n), kind)
+
+    return sorted(set(cases), key=_order_key)
 
 
 def write_json(path, value):

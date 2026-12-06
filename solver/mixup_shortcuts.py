@@ -1,6 +1,7 @@
 """Shorten legal Mixup turns while retaining the stage boundaries."""
 
 from functools import lru_cache
+from itertools import groupby
 from time import monotonic
 
 from cube.articulated import frame_key, multiply, proper_poses
@@ -48,6 +49,64 @@ def rotated_move(move, axes, cuts):
     if len(layers) > 1:
         return MixupSliceMove(axis, layers[0], amount, layers)
     return Move(axis, layers[0], amount)
+
+
+def pack_parallel_turns(cube, stages, cancel=None):
+    """Replace adjacent turns about one axis with fewer legal interval turns."""
+    model = geometry(cube.puzzle_kind)
+    state = tuple(cube.frames)
+    features = model.state_features(state)
+    stages_out = []
+
+    def layer_turns(move):
+        layers = getattr(move, 'layers', ()) or (move.layer,)
+        return tuple(move.amount % 8 if layer in layers else 0
+                     for layer in range(len(model.cuts[move.axis]) + 1))
+
+    for stage in stages:
+        shortened = []
+        for axis, same_axis in groupby(compact(stage), key=lambda move: move.axis):
+            if cancel and cancel():
+                raise InterruptedError()
+            block = tuple(same_axis)
+            following = state, features
+            for move in block:
+                following = model.apply(*following, move)
+                if following is None:
+                    return stages
+            replacement = block
+            if len(block) > 1:
+                net = tuple(sum(angles) % 8 for angles in zip(*map(layer_turns, block)))
+                if not any(net) and following[0] == state:
+                    replacement = ()
+                else:
+                    available = {}
+                    for bit, (axis_id, _) in enumerate(model.ranges):
+                        if axis_id != axis or not features.available >> bit & 1:
+                            continue
+                        for _, move in model._moves[bit]:
+                            available[layer_turns(move)] = move
+                    direct = available.get(net)
+                    if direct is not None:
+                        trial = model.apply(state, features, direct)
+                        if trial is not None and trial[0] == following[0]:
+                            replacement = (direct,)
+                    if len(replacement) > 2:
+                        for angles, first in available.items():
+                            rest = tuple((target - current) % 8 for target, current in zip(net, angles))
+                            second = available.get(rest)
+                            if second is None:
+                                continue
+                            trial = model.apply(state, features, first)
+                            if trial is not None:
+                                trial = model.apply(*trial, second)
+                                if trial is not None and trial[0] == following[0]:
+                                    replacement = (first, second)
+                                    break
+            shortened.extend(replacement)
+            state, features = following
+        stages_out.append(compact(shortened))
+    return tuple(stages_out)
 
 
 def shorten_stages(cube, stages, cancel=None, seconds=2.):

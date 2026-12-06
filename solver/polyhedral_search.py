@@ -3,11 +3,60 @@ from collections import deque
 from functools import lru_cache
 import time
 
-from cube.polyhedral import PolyhedralPuzzle
+from cube.polyhedral import Move, PolyhedralPuzzle
 from solver.polyhedral import piece_orbits, inverse, simplify
 
 
 _DATABASES={}
+
+
+def _joint_core_distance(goal, maps, first, second, cancel):
+    """Return an exact distance for two interacting core orbits."""
+    import numpy as np
+
+    def project(pattern):
+        points, distances = pattern
+        states = tuple(distances)
+        labels = {state: i for i, state in enumerate(states)}
+        indices = {point: i for i, point in enumerate(points)}
+        transitions = []
+        for permutation in maps:
+            if cancel and cancel():
+                raise InterruptedError()
+            local = tuple(indices[permutation[point]] for point in points)
+            if local == tuple(range(len(points))):
+                transitions.append(np.arange(len(states), dtype=np.int32))
+            else:
+                transitions.append(np.fromiter(
+                    (labels[bytes(map(state.__getitem__, local))] for state in states),
+                    dtype=np.int32, count=len(states)))
+        return points, labels, np.stack(transitions)
+
+    a, labels_a, moves_a = project(first)
+    b, labels_b, moves_b = project(second)
+    size_b = len(labels_b)
+    missing = 255
+    distances = np.full(len(labels_a) * size_b, missing, dtype=np.uint8)
+    start = labels_a[bytes(map(goal.__getitem__, a))] * size_b + labels_b[bytes(map(goal.__getitem__, b))]
+    frontier = np.asarray([start], dtype=np.int32)
+    distances[start] = depth = 0
+    while frontier.size:
+        if cancel and cancel():
+            raise InterruptedError()
+        successors = moves_a[:, frontier // size_b] * size_b + moves_b[:, frontier % size_b]
+        frontier = np.unique(successors[distances[successors] == missing])
+        depth += 1
+        distances[frontier] = depth
+
+    def lookup(state):
+        i = labels_a.get(state[:len(a)])
+        j = labels_b.get(state[len(a):])
+        if i is None or j is None:
+            return None
+        depth = int(distances[i * size_b + j])
+        return None if depth == missing else depth
+
+    return a + b, lookup
 
 
 def core_database(kind,n,cancel=None):
@@ -26,6 +75,11 @@ def core_database(kind,n,cancel=None):
     # Including them in IDA multiplies equivalent branches needlessly.
     selected=[o for o in orbits if (kind=='clover' or 1<len(o)<=6 or len(g.pieces[o[0]])==3)
               and o[0] not in tips]
+    if kind=='pyraminx_diamond':
+        # The six fixed tips rotate independently. Track them together,
+        # alongside the permutation of all eight moving triangles.
+        selected=[o for o in orbits if len(o)>1]
+        selected.append(tuple(o[0] for o in orbits if len(o)==1))
     points=tuple(s for orbit in selected for piece in orbit for s in g.pieces[piece])
     index={s:i for i,s in enumerate(points)}
     goal=bytes(g.stickers[s].face for s in points)
@@ -33,7 +87,10 @@ def core_database(kind,n,cancel=None):
     maps=[]
     seen=set()
     for move in cube.moves():
-        for atom in (move,move.inverse(g.spec.turn_order)):
+        atoms=(move,move.inverse(g.spec.turn_order))
+        if kind=='pyraminx_diamond':
+            atoms=atoms+(Move(move.axis,move.layer,2),)
+        for atom in atoms:
             full=g.permutation(atom)
             perm=tuple(index[full[s]] for s in points)
             if perm==tuple(range(len(points))) or perm in seen:
@@ -80,14 +137,28 @@ def core_database(kind,n,cancel=None):
         components.setdefault(find(i),[]).append(i)
     groups=tuple((tuple(indices),max(len(set(indices)&active) for active in touched))
                  for indices in components.values())
-    result=points,goal,tuple(moves),tuple(maps),tuple(patterns),groups
+    lookups = [(ids, distances.get) for ids, distances in patterns]
+    if kind == 'pyraminx' and n == 4:
+        # The middle edges and face centres share turns. Their exact joint
+        # distance replaces the loose max of the two individual distances.
+        shared = [ids for ids, _ in groups if len(ids) > 1]
+        if len(shared) == 1 and len(shared[0]) == 2:
+            a, b = shared[0]
+            try:
+                joint = _joint_core_distance(goal, maps, patterns[a], patterns[b], cancel)
+            except ImportError:
+                pass
+            else:
+                lookups = [lookup for i, lookup in enumerate(lookups) if i not in (a, b)] + [joint]
+                groups = tuple(((i,), 1) for i in range(len(lookups)))
+    result=points,goal,tuple(moves),tuple(maps),tuple(lookups),groups
     if len(_DATABASES)>=3:
         _DATABASES.pop(next(iter(_DATABASES)))
     _DATABASES[(kind,n)]=result
     return result
 
 
-def _search_core(cube,cancel=None,progress=None,max_seconds=2):
+def _search_core(cube,cancel=None,progress=None,max_seconds=2,*,finish_depth=0):
     points,goal,moves,maps,patterns,groups=core_database(cube.puzzle_kind,cube.n,cancel)
     state=bytes(cube.colors[i] for i in points)
     if state==goal:
@@ -95,6 +166,21 @@ def _search_core(cube,cancel=None,progress=None,max_seconds=2):
     start=time.monotonic()
     count=0
     hcache={}
+    finishes = None
+    if finish_depth:
+        import numpy as np
+        from solver.polyhedral_shallow import _finish_table
+
+        def available():
+            if cancel and cancel():
+                raise InterruptedError()
+            if time.monotonic() - start >= max_seconds:
+                raise TimeoutError('Use the constructive core solver')
+            return True
+
+        reverse = tuple(move.inverse(cube.geometry.spec.turn_order) for move in moves)
+        finishes = _finish_table(goal, None, reverse, np.asarray(maps, dtype=np.intp),
+                                 finish_depth, available)
 
     def heuristic(state):
         h=hcache.get(state)
@@ -102,11 +188,12 @@ def _search_core(cube,cancel=None,progress=None,max_seconds=2):
             return h
         values=[]
         append=values.append
-        for ids,distances in patterns:
+        for ids,distance in patterns:
             pattern=bytes(map(state.__getitem__, ids))
-            if pattern not in distances:
+            steps=distance(pattern)
+            if steps is None:
                 raise ValueError('The entered core has an impossible orientation')
-            append(distances[pattern])
+            append(steps)
         total=0
         for ids,affected in groups:
             group_max=0
@@ -126,7 +213,9 @@ def _search_core(cube,cancel=None,progress=None,max_seconds=2):
     # Ultimate's four-colour centres expose orientation, unlike plain Skewb.
     # Different move orders often revisit exactly the same oriented state.
     # Cache failed subtrees per IDA bound, retaining at most ~20k entries.
-    failed = {} if cube.puzzle_kind == 'skewb_ultimate' else None
+    small_octahedron = (cube.puzzle_kind == 'pyraminx_diamond' or
+                        cube.puzzle_kind == 'fto' and cube.n == 2)
+    failed = {} if cube.puzzle_kind == 'skewb_ultimate' or small_octahedron else None
     def search(state,remaining,last):
         nonlocal count
         count+=1
@@ -140,6 +229,12 @@ def _search_core(cube,cancel=None,progress=None,max_seconds=2):
             return False
         if state==goal:
             return True
+        if finishes is not None and remaining <= finish_depth:
+            ending = finishes.get(state)
+            if ending is not None and len(ending) <= remaining:
+                path.extend(ending)
+                return True
+            return False
         if not remaining:
             return False
         marker = (state, last)

@@ -12,15 +12,29 @@ def solve(cube,cancel=None,progress=None,seconds=60):
     def guard():
         if cancel and cancel():raise InterruptedError()
         if monotonic()-start>=seconds:raise TimeoutError('copter.shape_unresolved')
-    guard();prefix=()
-    recorded = solve_recorded_turns(cube, guard)
-    if recorded is not None:
-        return recorded
+    guard()
+    if cube.puzzle_kind == 'mf8_bauhinia_minx':
+        recorded = solve_recorded_turns(cube, guard)
+        if recorded is not None:
+            return recorded
+    try:
+        return _solve_observed(cube, guard, progress, max(.001, seconds - (monotonic() - start)))
+    except ValueError:
+        if cube.puzzle_kind != 'mf8_bauhinia_minx':
+            # Some legal manual jumbles can leave the certified colour group.
+            recorded = solve_recorded_turns(cube, guard)
+            if recorded is not None:
+                return recorded
+        raise
+
+
+def _solve_observed(cube, guard, progress, seconds):
+    prefix=()
     def checked_cancel():guard();return False
     try:fixed=cube.regular_colours()
     except ValueError as e:
         if str(e)!='copter.align_first':raise
-        aligned,prefix=normalize(cube,checked_cancel,max(.001,seconds-(monotonic()-start)))
+        aligned,prefix=normalize(cube,checked_cancel,seconds)
         fixed=aligned.regular_colours()
     if fixed.puzzle_kind=='helicopter':
         from solver.helicopter import solve_helicopter

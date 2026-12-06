@@ -24,3 +24,23 @@ def test_cancel_preserves_input():
     entered=Circle2Cube(colors=source.colors).entered();before=list(entered.colors)
     with pytest.raises(InterruptedError):solve_circle(entered,lambda:True)
     assert entered.colors==before
+
+
+@pytest.mark.parametrize('length,seed,limit', ((4, 20261204, 4), (30, 20261206, 80)))
+def test_short_routes_preserve_and_restore_the_travelling_anchor(length, seed, limit):
+    from solver.polyhedral import inverse_word
+
+    source = Circle2Cube()
+    scramble(source, length, seed)
+    entered = Circle2Cube(colors=list(source.colors)).entered()
+    initial = tuple(entered.colors), entered.anchor
+    assert initial[1] == source.anchor
+    moves = solve_circle(entered)
+    assert 0 < len(moves) <= limit
+    assert (tuple(entered.colors), entered.anchor) == initial
+    for move in moves:
+        entered.apply_move(move)
+    assert entered.is_solved()
+    for move in inverse_word(moves, 4):
+        entered.apply_move(move)
+    assert (tuple(entered.colors), entered.anchor) == initial

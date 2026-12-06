@@ -2,10 +2,10 @@
 from collections import OrderedDict
 from functools import lru_cache
 from heapq import heappop, heappush
-from itertools import chain, islice, product
+from itertools import chain, combinations, islice, product
 from threading import Lock
 
-from cube.coordinates import get_d_maxc, FACE_NORMALS, FACE_AXIS_SIGN
+from cube.coordinates import get_d_maxc, FACE_NORMALS, FACE_AXIS_SIGN, coord_values
 from solver import nxn_orbits as orbit
 
 
@@ -133,15 +133,32 @@ def wing_atoms(n, positions, base, start, targets, cancel, *, inner_turns=False)
         yield candidate if cost(candidate) < cost(original) else original
 
 
-@lru_cache(maxsize=2)
-def _wing_commutators(n, positions, *, shared_setup=False):
+@lru_cache(maxsize=4)
+def _wing_commutators(n, positions, *, shared_setup=False, conjugate_setups=False):
     """Commutators that move several wings while fixing the entire 3×3 core."""
     maximum = get_d_maxc(n)[1]
+    if n > 5:
+        # A 24-wing orbit has two outer coordinates and one inner offset.
+        # Axis rotations only permute these signed coordinates, so all such
+        # orbits share the 5×5 permutation table.
+        offset, = {abs(value) for pos in positions for value in pos if 0 < abs(value) < maximum}
+        inner, outer = coord_values(5)[-2:]
+        template = {-maximum: -outer, -offset: -inner, offset: inner, maximum: outer}
+        canonical = tuple(tuple(template[value] for value in point) for point in positions)
+        maps, words, costs = _wing_commutators(5, canonical, shared_setup=shared_setup,
+                                              conjugate_setups=conjugate_setups)
+        layer = {value: original for original, value in template.items()}
+        translated = tuple(tuple((face, layer[coord], count) for face, coord, count in word)
+                           for word in words)
+        return maps, translated, costs
     gen = orbit.generators(n, positions)
     outer = tuple(atom for atom in gen if abs(atom[1]) == maximum)
     inside = tuple(atom for atom in gen if orbit.can_turn_inner(n, atom[1]))
-    setups = [(a,) for a in outer] + [(a, b) for a, b in product(outer, repeat=2)
-                                      if FACE_AXIS_SIGN[a[0]][0] != FACE_AXIS_SIGN[b[0]][0]]
+    two_turn_setups = [(a, b) for a, b in product(outer, repeat=2)
+                       if FACE_AXIS_SIGN[a[0]][0] != FACE_AXIS_SIGN[b[0]][0]]
+    setups = [(a,) for a in outer] + two_turn_setups
+    if conjugate_setups:
+        setups.extend((a, b, *orbit.inverse((a,))) for a, b in two_turn_setups)
     slices = [(atom,) for atom in inside]
     if shared_setup:
         # Two parallel inner slices use the same outer setup and its undo.
@@ -213,7 +230,50 @@ def short_wing_plan(n, positions, base, start, perm, fallback, cancel, *, revers
     return best
 
 
-def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
+def equivalent_wing_permutations(positions, permutation, piece_classes):
+    """Assign matching wings to physical destinations with even parity."""
+    expected = [piece_classes[position] for position in positions]
+    grouped = {}
+    for index, label in enumerate(expected):
+        grouped.setdefault(label, []).append(index)
+
+    available = {label: [] for label in grouped}
+    home_slots = {label: [] for label in grouped}
+    template = [None] * len(positions)
+    for index, home in enumerate(permutation):
+        if expected[index] == expected[home]:
+            template[index] = index
+        else:
+            available[expected[home]].append(index)
+            home_slots[expected[index]].append(index)
+
+    def repair_parity(assignment):
+        if not orbit.parity(assignment):
+            return assignment
+        best = None
+        for positions_in_class in grouped.values():
+            for left, right in combinations(positions_in_class, 2):
+                trial = [right if dest == left else left if dest == right else dest for dest in assignment]
+                cost = len(orbit.three_cycles(trial)), sum(i != dest for i, dest in enumerate(trial))
+                if best is None or cost < best[0]:
+                    best = cost, trial
+        return best[1] if best is not None else permutation
+
+    seen = {tuple(permutation)}
+    for reverse in (False, True):
+        assignment = template[:]
+        for label, sources in available.items():
+            destinations = home_slots[label]
+            for source, dest in zip(sources, reversed(destinations) if reverse else destinations):
+                assignment[source] = dest
+        assignment = repair_parity(assignment)
+        key = tuple(assignment)
+        if key not in seen:
+            seen.add(key)
+            yield assignment
+
+
+def wing_followups5(cube, positions, centres, base, start, perm, known, cancel, *, guide_centres=False):
     """Compare short wing routes and one that also tracks both centre orbits."""
     try:
         import numpy as np
@@ -246,7 +306,7 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
             colours = colours[pulls[atom]]
         return colours
 
-    def search_routes(entered, maps, formulas, costs, *, backwards=False, centre_maps=None):
+    def search_routes(entered, maps, formulas, costs, *, backwards=False, centre_maps=None, balanced=False):
         words = {}
         beam = [(entered, (), 0, 0, centre_input)]
         initial = entered.tobytes()
@@ -269,8 +329,13 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
                 children = state[maps]
                 scores = 4 * np.count_nonzero(children == goal, axis=1) - costs - cost
                 limit = 48 if centre_maps is not None else 16
+                if balanced:
+                    # Score both centre orbits before pruning wing moves, so a
+                    # slower wing step can survive when it reduces the centre work.
+                    matches = colours[centre_maps] == expected
+                    scores += 2 * matches[:, :split].sum(axis=1) + 3 * matches[:, split:].sum(axis=1)
                 shortlist = np.argpartition(-scores, limit)[:limit]
-                if centre_maps is not None:
+                if centre_maps is not None and not balanced:
                     # Only score the centres of competitive wing moves. A
                     # match on the middle-slice orbit saves costlier formulas.
                     matches = colours[centre_maps[shortlist]] == expected
@@ -295,22 +360,14 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
         return words
 
     entered = np.asarray(perm)
-    inverse_perm = np.argsort(perm)
-    routes = search_routes(entered, maps, formulas, costs)
-    routes.update(search_routes(inverse_perm, maps, formulas, costs, backwards=True))
-    for reverse_ties in (False, True):
-        inverse_plan = short_wing_plan(5, positions, base, start, inverse_perm.tolist(),
-                                       orbit.inverse(known[0]), cancel, reverse_ties=reverse_ties)
-        routes[tuple(orbit.inverse(inverse_plan))] = len(inverse_plan)
-
     def compact(atoms):
         return _compress(orbit.expand(atoms, 5, inner_turns=True), 5, inner_turns=True)
 
     visited = {tuple(compact(atoms)) for atoms in known}
 
-    def verified(routes):
+    def verified(routes, *, limit=40):
         proposals = {}
-        for atoms in sorted(routes, key=routes.get)[:40]:
+        for atoms in sorted(routes, key=routes.get)[:limit]:
             cancel()
             moves = compact(atoms)
             key = tuple(moves)
@@ -332,17 +389,32 @@ def wing_followups5(cube, positions, centres, base, start, perm, known, cancel):
                             for p, col in zip(centre_positions, signature))):
                 yield work, moves
 
+    def coupled_routes(maps, formulas, costs, *, balanced=False):
+        identity = np.arange(len(centre_positions), dtype=np.uint8)
+        centre_maps = np.stack([apply_colours(identity, word) for word in formulas])
+        wing_actions = np.concatenate((maps, np.argsort(maps, axis=1))).astype(np.uint8)
+        centre_actions = np.concatenate((centre_maps, np.argsort(centre_maps, axis=1))).astype(np.uint8)
+        two_way_formulas = formulas + tuple(orbit.inverse(word) for word in formulas)
+        return search_routes(entered, wing_actions, two_way_formulas, np.tile(costs, 2),
+                             centre_maps=centre_actions, balanced=balanced)
+
+    if guide_centres:
+        balanced = coupled_routes(maps, formulas, costs, balanced=True)
+        yield from islice(verified(balanced, limit=None), 2)
+        extended = _wing_commutators(5, positions, shared_setup=True, conjugate_setups=True)
+        yield from islice(verified(search_routes(entered, *extended)), 1)
+        yield from islice(verified(coupled_routes(*extended), limit=None), 1)
+        return
+
+    inverse_perm = np.argsort(perm)
+    routes = search_routes(entered, maps, formulas, costs)
+    routes.update(search_routes(inverse_perm, maps, formulas, costs, backwards=True))
+    for reverse_ties in (False, True):
+        inverse_plan = short_wing_plan(5, positions, base, start, inverse_perm.tolist(),
+                                       orbit.inverse(known[0]), cancel, reverse_ties=reverse_ties)
+        routes[tuple(orbit.inverse(inverse_plan))] = len(inverse_plan)
     yield from islice(verified(routes), 3)
-    # Keep the original three candidates. An additional search accounts for
-    # centre stickers during the wing stage and tries inverse commutators too.
-    identity = np.arange(len(centre_positions), dtype=np.uint8)
-    centre_maps = np.stack([apply_colours(identity, word) for word in formulas])
-    wing_actions = np.concatenate((maps, np.argsort(maps, axis=1))).astype(np.uint8)
-    centre_actions = np.concatenate((centre_maps, np.argsort(centre_maps, axis=1))).astype(np.uint8)
-    two_way_formulas = formulas + tuple(orbit.inverse(word) for word in formulas)
-    combined = search_routes(entered, wing_actions, two_way_formulas, np.tile(costs, 2),
-                             centre_maps=centre_actions)
-    yield from islice(verified(combined), 1)
+    yield from islice(verified(coupled_routes(maps, formulas, costs)), 1)
 
 
 @lru_cache(maxsize=2)
@@ -491,13 +563,12 @@ def prepare_centres5(cube, orbits, cancel):
 
 
 def center_atoms(cube, positions, cancel, strategies=(0,1,2), return_options=False,
-                 *, inner_turns=False, weighted_labels=False):
-    """Prefer useful colour cycles to arbitrary labels of same-colour pieces.
+                 *, inner_turns=False, weighted_labels=False, exact_pieces=False, piece_classes=None):
+    """Choose short cycles that place more centres in their target slots.
 
-    Every selected cycle strictly reduces incorrect colours. A same-colour
-    spare centre can absorb the parity of a two-piece colour swap. Compare
-    the complete emitted sequence against the original planner and retain
-    the shorter one, including cancellations between adjacent cycles.
+    Ordinary cubes can exchange equivalent colours. Shape puzzles can opt in
+    to planning with each piece's exact destination. Compare complete words
+    so the cost includes cancellations between adjacent cycles.
     """
     perm = orbit.center_permutation(cube, positions)
     targets = orbit.three_cycles(perm)
@@ -517,9 +588,15 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2), return_options=Fal
     def player_cost(atoms):
         return len(_compress(orbit.expand(atoms, cube.n, inner_turns=inner_turns), cube.n,
                              inner_turns=inner_turns))
-    solved = orbit._solved(cube.n)
-    expected = [next(iter(solved.cubies[p].stickers.values())) for p in positions]
-    actual = [next(iter(cube.cubies[p].stickers.values())) for p in positions]
+    if piece_classes is not None:
+        expected = [piece_classes[p] for p in positions]
+        actual = [piece_classes[cube.cubies[p].home] for p in positions]
+    elif exact_pieces:
+        expected, actual = list(range(len(positions))), perm
+    else:
+        solved = orbit._solved(cube.n)
+        expected = [next(iter(solved.cubies[p].stickers.values())) for p in positions]
+        actual = [next(iter(cube.cubies[p].stickers.values())) for p in positions]
     candidates = tuple(table[1].items())
     try:
         import numpy as np
@@ -565,7 +642,6 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2), return_options=Fal
             word=plan(entered,goal,strategy)
             if word is not None:
                 proposals.append((strategy,word))
-        baseline=min([legacy]+[word for strategy,word in proposals if strategy==0],key=player_cost)
         alternatives=[legacy]+[word for _,word in proposals]
         if inner_turns:
             # Restoring the same colours from the opposite direction can
@@ -575,7 +651,10 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2), return_options=Fal
                 if word is not None:
                     alternatives.append(orbit.inverse(word))
         best=min(alternatives,key=player_cost)
-        return (baseline,best) if return_options else best
+        if not return_options:
+            return best
+        baseline=min([legacy]+[word for strategy,word in proposals if strategy==0],key=player_cost)
+        return baseline,best
     planned = []
     while actual != expected:
         cancel()
@@ -602,11 +681,11 @@ def center_atoms(cube, positions, cancel, strategies=(0,1,2), return_options=Fal
     return (best,best) if return_options else best
 
 
-def identity_center_atoms(cube,positions,cancel):
+def identity_center_atoms(cube,positions,cancel,*,inner_turns=False):
     """Compare weighted setups while keeping the exact centre-piece cycle."""
     targets=orbit.three_cycles(orbit.center_permutation(cube,positions))
     if not targets:
         return []
     base,start=orbit.primitive(cube.n,positions,False,cancel)
-    return [atom for word in wing_atoms(cube.n,positions,base,start,targets,cancel)
+    return [atom for word in wing_atoms(cube.n,positions,base,start,targets,cancel,inner_turns=inner_turns)
             for atom in word]

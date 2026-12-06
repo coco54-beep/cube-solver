@@ -138,6 +138,7 @@ def _profile(cubies, n, kind):
 class BandagedCube(Cube3):
     """A 3x3 or 4x4 cube whose glued cubie groups constrain legal turns."""
     color_count = 6
+    supports_inner_bands = True
 
     def __init__(self, cubies, kind, history=None):
         n = KINDS[kind]

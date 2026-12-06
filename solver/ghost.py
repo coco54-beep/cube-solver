@@ -63,10 +63,12 @@ def solve_ghost(cube, cancel_event=None, progress_callback=None):
             result = solve_2x2_facelets(cubies_to_facelets(work.cubies, 2), cancel_event=cancel_event)
         elif cube.n == 3:
             from solver.solver3 import solve_3x3
+            aligned = work.clone()
             result = solve_3x3(cubies_to_facelets(work.cubies, 3))
         else:
-            from solver.solver_n import solve_nxn
-            result = solve_nxn(work, cancel_event=cancel_event, progress_callback=progress_callback)
+            from solver.shape_cube import solve_four_layer_shell
+            result = solve_four_layer_shell(work, cancel_event, progress_callback,
+                                            piece_classes={position:position for position in work.positions})
         if not result.success:
             return result
         work.apply_moves(result.moves)
@@ -78,6 +80,9 @@ def solve_ghost(cube, cancel_event=None, progress_callback=None):
             correction = list(center_solution(work.center_twists()))
             work.apply_moves(correction)
             body.extend(correction)
+            if len(body) > 26:
+                from solver.shape_cube import _shorter_visible_centres
+                body = _shorter_visible_centres(aligned, body, .7, cancelled)
         suffix = work.alignment_moves(restore=True)
         moves = prefix + body + suffix
         stages = ([SolveStage('ghost.align', 'ghost.align', prefix)] if prefix else [])

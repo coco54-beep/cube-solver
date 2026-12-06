@@ -16,6 +16,10 @@ _CHAINS=OrderedDict()
 _CHAIN_TRIALS = ((12, 4), (16, 12), (24, 24), (20, 45))
 _PROFESSOR_TRIALS = ((32, 4), (48, 12), (72, 24), (80, 45), (96, 80), (96, 0))
 _PROFESSOR_FALLBACK_NODES = 50000
+_CHAIN_TARGETS = {
+    'pyraminx_crystal': 220, 'pentultimate': 160, 'master_pentultimate': 500, 'rediminx': 120,
+    'dogic_i': 120, 'dogic_20': 120,
+}
 
 
 @lru_cache(maxsize=6)
@@ -119,7 +123,7 @@ def _shorter_chain_word(chain, base, start, goal, order, fallback, cancel, *, tr
     return best
 
 
-def _master_grip_routes(cube, chain, start, goal, best, cancel):
+def _rotated_chain_words(cube, chain, start, goal, best, cancel):
     """Sift independent colour matches in all certified body orientations."""
     import numpy as np
     from cube.polyhedral import Move
@@ -127,6 +131,11 @@ def _master_grip_routes(cube, chain, start, goal, best, cancel):
     from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
 
     kind, n = cube.puzzle_kind, cube.n
+    # The deep master model has many colour-equivalent assignments per grip.
+    # Preserve more partial matches with different length/mismatch priorities.
+    master = kind == 'master_pentultimate'
+    priorities = (0, 2, 4, 8, 16, 28, 48) if master else (4, 16)
+    width, finish_count = (24, 72) if master else (12, 12)
     certified = {axes for axes, _ in _turn_rotations(kind, n)}
     wanted = np.asarray(goal, dtype=np.uint8)
     entered = np.asarray(start, dtype=np.uint8)
@@ -136,9 +145,11 @@ def _master_grip_routes(cube, chain, start, goal, best, cancel):
             continue
         colours = np.empty(cube.color_count, dtype=np.uint8)
         colours[wanted] = wanted[slots]
+        if not np.array_equal(colours[wanted], wanted[slots]):
+            continue
         oriented = np.empty_like(entered)
         oriented[slots] = colours[entered]
-        for weight in (4, 16):
+        for weight in priorities:
             states.append(oriented)
             mappings.append(inverse(axes))
             penalties.append(weight)
@@ -180,7 +191,7 @@ def _master_grip_routes(cube, chain, start, goal, best, cancel):
         positions = np.arange(len(ranked))
         starts = np.r_[True, np.diff(group[ranked]) != 0]
         within_group = positions - np.maximum.accumulate(np.where(starts, positions, 0))
-        kept = ranked[within_group < 12]
+        kept = ranked[within_group < width]
         routes = group[kept]
         states = children[kept]
         lengths_so_far = distances[kept]
@@ -188,7 +199,7 @@ def _master_grip_routes(cube, chain, start, goal, best, cancel):
         choices[:, level] = targets[column[kept]]
     order = cube.geometry.spec.turn_order
     completed = np.flatnonzero(np.all(states == wanted, axis=1))
-    for index in completed[np.argsort(lengths_so_far[completed])[:12]]:
+    for index in completed[np.argsort(lengths_so_far[completed])[:finish_count]]:
         if cancel and cancel():
             raise InterruptedError()
         factors = (chain.trans[slot][target][1] for slot, target in zip(levels, choices[index]))
@@ -277,10 +288,19 @@ def solve_expanded(cube,cancel=None,progress=None):
     if found is None:raise ValueError('The entered puzzle is not a legal state')
     result=simplify(tuple(move for word in found for move in word.inverse().flatten(order,cancel)),order)
     candidate = result
-    if cube.puzzle_kind == 'master_pentultimate':
+    if cube.puzzle_kind == 'rua':
+        from solver.edge_colour_routes import sift_candidates, direct_turns
+
+        rows = tuple(tuple((target, action, tuple(word.flatten(order,cancel)))
+                           for target,(action,word) in chain.trans[slot].items()) for slot in base)
+        alternatives = sift_candidates(cube,tuple(base),rows,direct_turns,cancel)
+        candidate = min((result,*alternatives),key=len)
+    chain_limit = _CHAIN_TARGETS.get(cube.puzzle_kind)
+    if chain_limit is not None and (cube.puzzle_kind == 'master_pentultimate'
+                                   or len(result) >= chain_limit):
         candidate = _shorter_chain_word(chain, base, start, goal, order, result, cancel)
-        if len(candidate) >= 500 and getattr(chain, 'base', None):
-            candidate = _master_grip_routes(cube, chain, start, goal, candidate, cancel)
+        if len(candidate) >= chain_limit and len(goal) <= 256 and getattr(chain, 'base', None):
+            candidate = _rotated_chain_words(cube, chain, start, goal, candidate, cancel)
     options = (result,) if candidate is result else (candidate,result)
     for word in options:
         if replay_solved(word):

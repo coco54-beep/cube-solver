@@ -51,6 +51,16 @@ def test_bridge_uses_cheapest_suffix_instead_of_farthest_reachable_state():
     assert apply_word(cube.geometry, reduced) == apply_word(cube.geometry, word)
 
 
+def test_two_turn_bridge_can_bypass_every_intermediate_state():
+    cube = PolyhedralPuzzle('pentagonal_prism', 3)
+    a, b, setup = Move(0, 0, 2), Move(1, 0, 2), Move(0, 1, 2)
+    detour = (setup, a, b, setup.inverse(10))
+    assert len(_state_bridges(cube, detour, budget=2)) > 2
+    shorter = _state_bridges(cube, detour, budget=2, two_turns=True)
+    assert len(shorter) == 2
+    assert apply_word(cube.geometry, shorter) == apply_word(cube.geometry, detour)
+
+
 def test_rotated_cycle_can_use_formula_without_setup_turns():
     from solver.master_brilic import prepared_cycles
     from solver.polyhedral import piece_orbits

@@ -100,7 +100,7 @@ def test_global_input_constraints_reject_flip_mirrored_cap_and_odd_swaps():
 
 def test_twenty_triangular_regions_and_cap_orientation_are_observable():
     from cube.megaminx_ball import CUT_HEIGHT,validate,solve
-    from solver.megaminx_ball import _centres,_centre_basis
+    from solver.megaminx_ball import _centres,_centre_turns
     c=PolyhedralPuzzle('megaminx_ball',3);g=c.geometry
     # Each monochrome corner is one complete curved triangle, not three
     # differently coloured wedges meeting at the old pentagonal face borders.
@@ -112,14 +112,16 @@ def test_twenty_triangular_regions_and_cap_orientation_are_observable():
         assert len(active)==3
         assert dot(unit(tuple(sum(p[k] for p in panel.polygon) for k in range(3))),
                    g.spec.normals[panel.face])==pytest.approx(1.,abs=1e-8)
-    assert len(_centre_basis())==12
+    bank = _centre_turns()
+    assert all(len(bank[((axis,amount),)][0]) == (16 if amount in (2,3) else 18)
+               for axis in range(12) for amount in range(1,5))
     # Rotating the five colours of a cap alone is a legal visible state.
     # Ordinary minx solving would overlook it and return a false zero-step solve.
     for axis,slots in enumerate(_centres()):
         work=c.entered();inv=g.inverse_permutation(Move(axis,0,1))
         for i in slots:work.colors[i]=c.colors[inv[i]]
         assert not work.is_solved();validate(work)
-        word=solve(work);assert word
+        word=solve(work);assert 0 < len(word) <= 18
         for move in word:work.apply_move(move)
         assert work.is_solved()
 

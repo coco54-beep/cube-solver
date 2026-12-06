@@ -1,6 +1,8 @@
 """Produce complete stabilizers and independent orbit cycles, not scrambles."""
+import argparse
 from collections import defaultdict
 from heapq import heappop, heappush
+from itertools import zip_longest
 import json
 from pathlib import Path
 import sys
@@ -16,6 +18,61 @@ from solver.polyhedral import StabilizerChain, apply_word, compose, inverse, inv
 from solver.polyhedral_optimize import _atoms
 from solver.polyhedral_reduction import primitives, _macro_cost
 from scripts.compact_polyhedral_assets import compact
+
+
+ASSET = ROOT / 'solver' / 'data' / 'drum_prism.bin'
+
+
+def full_drum_chains(cube):
+    """Build short full-action transversals for the two lower drum orders."""
+    from sympy.combinatorics import Permutation, PermutationGroup
+    from tools.weighted_group_builder import build as build_weighted
+
+    geometry = cube.geometry
+    order = geometry.spec.turn_order
+    orbits = piece_orbits(cube.puzzle_kind, cube.n)
+    groups = [[geometry.pieces[piece][0] for piece in orbit] for orbit in orbits if len(orbit) > 1]
+    grouped = [slot for group in groups for slot in group]
+    interleaved = [slot for row in zip_longest(*groups) for slot in row if slot is not None]
+    pool = {geometry.permutation(move): (move,) for move in _atoms(cube)}
+    chains = []
+    for base in (grouped, interleaved):
+        group = PermutationGroup([Permutation(action) for action in pool])
+        group._schreier_sims(base=base)
+        rows = build_weighted(pool, group.base, group.basic_orbits, [],
+                              lambda word: simplify(word, order),
+                              lambda word: inverse_word(word, order),
+                              limit=110, preserve_group=True, bucket_limit=110)
+        encoded = []
+        for level, (pivot, row) in enumerate(zip(group.base, rows)):
+            if len(row) == 1:
+                continue
+            words = {}
+            for target, entry in row.items():
+                word = entry['word']
+                action = apply_word(geometry, word)
+                if (action != entry['permutation'] or action[pivot] != int(target)
+                        or any(action[s] != s for s in group.base[:level])):
+                    raise ValueError('Invalid War Drum transversal')
+                words[target] = [(move.axis, move.layer, move.amount) for move in word]
+            encoded.append((pivot, words))
+        chains.append(encoded)
+    return chains
+
+
+def add_full_drum_chains(records):
+    for n in (2, 3):
+        cube = PolyhedralPuzzle('war_drum', n)
+        record = records[f'war_drum:{n}']
+        if record['geometry'] != geometry_key(cube.geometry):
+            raise ValueError('War Drum data does not match its geometry')
+        record['full_chains'] = full_drum_chains(cube)
+        print('Prepared full War Drum', n, flush=True)
+
+
+def save(records):
+    ASSET.write_bytes(zlib.compress(json.dumps(records, separators=(',', ':')).encode(), 9))
+    print('Saved', ASSET, ASSET.stat().st_size, flush=True)
 
 
 def _short_transversals(pivot, identity, generators):
@@ -187,10 +244,17 @@ def build():
                                     'base': list(base)}
                            for i, (word, base) in cycles.items()}}
             print('Prepared', kind, n, 'stickers', len(g.stickers), flush=True)
-    path = ROOT / 'solver' / 'data' / 'drum_prism.bin'
-    path.write_bytes(zlib.compress(json.dumps(records, separators=(',', ':')).encode(), 9))
-    print('Saved', path, path.stat().st_size, flush=True)
+    add_full_drum_chains(records)
+    save(records)
 
 
 if __name__ == '__main__':
-    build()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--extend-existing', action='store_true')
+    args = parser.parse_args()
+    if args.extend_existing:
+        records = json.loads(zlib.decompress(ASSET.read_bytes()))
+        add_full_drum_chains(records)
+        save(records)
+    else:
+        build()

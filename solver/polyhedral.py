@@ -337,6 +337,19 @@ def solve_minx(cube,cancel=None,progress=None,optimize=True,optimize_budget=None
                 solution = improve(cube, state, solution, budget, cancel, progress)
             solution = shorten('Megaminx', cube, solution, cancel, budget=.15)
         else:
+            if budget >= 1.2 and len(solution) > 100:
+                from time import monotonic
+                from solver.megaminx_routes import improve
+                from solver.polyhedral_optimize import _verify
+
+                started = monotonic()
+                candidate = improve(full, state, solution, min(1.5, budget),
+                                    cancel, progress)
+                if len(candidate) < len(solution) and _verify(cube, candidate):
+                    solution = candidate
+                budget = max(0., budget - (monotonic() - started))
+                if (len(solution) <= 100 and optimize_budget is None) or budget <= 0:
+                    return solution
             solution = optimize_solution(
                 cube, solution, lambda work: solve_minx(work, cancel, None, optimize=False),
                 budget=budget, target=100 if optimize_budget is None else None,
@@ -472,7 +485,7 @@ class StabilizerChain:
 #: solvers are greedy and unstable, so re-solving slightly perturbed states can
 #: cancel many more moves; the search keeps the shortest sequence that replays
 #: to a solved puzzle.
-_OPTIMIZE_KINDS=('eight_petals','clover')
+_OPTIMIZE_KINDS=('clover',)
 _OPTIMIZE_BUDGET=3.0
 #: The prism family starts from much longer words, so its instability search is
 #: given a larger budget. A per-order target lets easy states stop early while
@@ -484,16 +497,10 @@ _OPTIMIZE_TARGETS={('pentahedron',4):600,('pentahedron',5):750}
 def _optimize_plan(cube):
     if cube.puzzle_kind == 'skewb_ultimate':
         return 1.5, 16
-    if cube.puzzle_kind in ('petal_tetrahedron', 'petal_tetrahedron_nocentre'):
-        return .5, 16
     if cube.puzzle_kind=='pentahedron' and cube.n>=4:
         return _OPTIMIZE_HEAVY_BUDGET,_OPTIMIZE_TARGETS.get((cube.puzzle_kind,cube.n))
-    if cube.puzzle_kind in ('mosaic', 'tins'):
-        return .2, 100
     if cube.puzzle_kind == 'dayan_dino_skewb':
         return .2, 160
-    if cube.puzzle_kind=='war_drum':
-        return 1.5,None
     if cube.puzzle_kind in _OPTIMIZE_KINDS:
         return _OPTIMIZE_BUDGET,None
     return None
@@ -503,12 +510,34 @@ _LONG_REDUCTION_KINDS = frozenset({
     'football', 'icosahedron', 'starminx_i', 'master_pentultimate',
     'master_brilic', 'pentultimate', 'pyraminx_crystal', 'kairis_star_finder',
     'mf8_bauhinia_minx', 'aj_curvy_dinominx_4', 'dogic_i', 'dogic_20',
-    'professor_pentagonal',
+    'war_drum',
 })
 def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
     # Search fixed panel permutations only. Jumbled models require their full
     # physical state and always go through their dedicated solver.
     kind = cube.puzzle_kind
+    if kind in ('petal_tetrahedron','petal_tetrahedron_nocentre'):
+        from solver.petal_tetrahedron import solve_petal_tetrahedron
+        return solve_petal_tetrahedron(cube,cancel,progress)
+    if kind in ('mosaic', 'tins'):
+        from solver.mosaic import solve_mosaic
+        return solve_mosaic(cube, cancel, progress)
+    if kind in ('super_ivy', 'eight_petals'):
+        from solver.ivy_routes import solve_ivy_routes
+        return solve_ivy_routes(cube, cancel, progress)
+    from cube.pentagonal_prism import KINDS as PENTAGONAL_PRISMS
+    if kind in PENTAGONAL_PRISMS or kind in {'rubik_cheese','cheese_3','masterball'}:
+        from solver.fixed_slot_routes import solve
+        return solve(cube, cancel, progress)
+    compare_tetrahedral = ((kind == 'pyraminx' and 5 <= cube.n <= 7)
+                           or (kind == 'skewb' and cube.n in (5, 7))
+                           or (kind == 'moyu' and 4 <= cube.n <= 7))
+    if type(cube) is PolyhedralPuzzle and compare_tetrahedral:
+        from solver.polyhedral_reduction import solve_high_tetrahedral
+        return solve_high_tetrahedral(cube, cancel, progress)
+    if kind == 'skewb_rhombic':
+        from solver.skewb import solve_rhombic_skewb
+        return solve_rhombic_skewb(cube, cancel, progress)
     high_prism = kind == 'pentahedron' and cube.n in (4, 5)
     if type(cube) is PolyhedralPuzzle and (
             kind in _LONG_REDUCTION_KINDS or (kind == 'megaminx' and cube.n >= 4) or high_prism):
@@ -524,7 +553,7 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
                 if progress:
                     progress(1, 1)
                 return short
-    if (kind == 'football' and cube.n == 5) or kind == 'icosahedron':
+    if kind in ('football', 'icosahedron'):
         from solver.cycle_finishes import shorten_cycle_finish
         from solver.solution_loops import shorten_polyhedral_word
 
@@ -536,6 +565,9 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
             return solve_football(cube, cancel, progress, refine=refine)
         from solver.icosahedron import solve_icosahedron
         return solve_icosahedron(cube, cancel, progress, refine=refine)
+    if kind == 'war_drum':
+        from solver.war_drum import solve
+        return solve(cube, cancel, progress)
     if cube.puzzle_kind=='kairis_star_finder':
         from solver.star_finder import solve
         solution=solve(cube,cancel,progress)
@@ -546,14 +578,10 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
         return solve(cube,cancel,progress)
     if cube.puzzle_kind=='aj_curvy_dinominx_4':
         from solver.curvy_dinominx import solve
-        solution=solve(cube,cancel,progress)
-        from solver.solution_loops import shorten_polyhedral_word
-        return shorten_polyhedral_word(cube,solution,cancel)
+        return solve(cube,cancel,progress)
     if cube.puzzle_kind=='mf8_bauhinia_minx':
         from solver.rex_dodecahedron import solve
-        solution=solve(cube,cancel,progress)
-        from solver.solution_loops import shorten_polyhedral_word
-        return shorten_polyhedral_word(cube,solution,cancel)
+        return solve(cube,cancel,progress)
     if cube.puzzle_kind=='yeet_ball':
         from cube.yeet_ball import solve
         return solve(cube,cancel,progress)
@@ -562,15 +590,27 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
         return solve(cube,cancel,progress)
     if cube.puzzle_kind=='starminx_i':
         from solver.starminx import solve_starminx
-        from solver.solution_loops import shorten_polyhedral_word
-        return shorten_polyhedral_word(cube,solve_starminx(cube,cancel,progress),cancel)
+        return solve_starminx(cube,cancel,progress)
     if cube.puzzle_kind=='master_brilic':
         from solver.master_brilic import solve_master_brilic
         from solver.solution_loops import shorten_polyhedral_word
         return solve_master_brilic(cube,cancel,progress,
                                    refine=lambda word: shorten_polyhedral_word(cube,word,cancel))
-    from candidate_puzzles import POLYHEDRAL_KINDS,DOGIC_KINDS,SIAMESE_KINDS,PRISM_KINDS
-    if cube.puzzle_kind in POLYHEDRAL_KINDS|DOGIC_KINDS|SIAMESE_KINDS|PRISM_KINDS|{'masterball','rubik_cheese','pyraminx_diamond','cheese_3'}:
+    if kind=='pyraminx_diamond' or kind=='fto' and cube.n==2:
+        from solver.fto import short_small_octahedron
+        short=short_small_octahedron(cube,cancel,progress)
+        if short is not None:
+            return short
+    if kind=='jewel_fto':
+        from solver.fto import solve_jewel
+        from solver.solution_loops import shorten_polyhedral_word
+        return shorten_polyhedral_word(cube,solve_jewel(cube,cancel,progress),cancel)
+    from candidate_puzzles import POLYHEDRAL_KINDS,DOGIC_KINDS,SIAMESE_KINDS
+    if cube.puzzle_kind in SIAMESE_KINDS:
+        from solver.siamese import solve_siamese
+        from solver.solution_loops import shorten_polyhedral_word
+        return shorten_polyhedral_word(cube,solve_siamese(cube,cancel,progress),cancel)
+    if cube.puzzle_kind in POLYHEDRAL_KINDS|DOGIC_KINDS|{'pyraminx_diamond'}:
         from solver.expanded_polyhedra import solve_expanded
         solution=solve_expanded(cube,cancel,progress)
         from solver.solution_loops import shorten_polyhedral_word
@@ -587,10 +627,7 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
     # puzzles whose general solver is much longer, replaying that inverse is a
     # valid and dramatically shorter complete solution.
     history=getattr(cube,'scramble_history',None)
-    if history and cube.puzzle_kind in (
-            'super_ivy','dino_skewb','dayan_dino_skewb','mosaic','tins',
-            'helicopter','petal_icosahedron','petal_icosahedron_nocentre',
-            'coin_tetrahedron'):
+    if history and cube.puzzle_kind in ('dino_skewb','dayan_dino_skewb'):
         order=cube.geometry.spec.turn_order
         word=simplify(inverse_word(tuple(history),order),order)
         replay=cube.entered()
@@ -605,6 +642,12 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
             if progress:
                 progress(1,1)
             return word
+    higher_dino = ((kind == 'dino' and cube.n in (4, 6))
+                   or kind in ('dino_skewb', 'dayan_dino_skewb'))
+    if type(cube) is PolyhedralPuzzle and higher_dino:
+        from solver.polyhedral_reduction import solve_high_tetrahedral
+
+        return solve_high_tetrahedral(cube, cancel, progress)
     if cube.puzzle_kind.startswith(CUBOID_PREFIXES):
         from solver.cuboid import solve_cuboid
         return solve_cuboid(cube,cancel,progress)
@@ -634,31 +677,44 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
         solution = solve_minx(cube, cancel, progress, optimize_budget=minx_budget)
     else:
         solution = _solve_and_optimize(cube, cancel, progress)
+    if kind == 'clover':
+        from solver.clover import solve_clover_short
+
+        shorter = solve_clover_short(cube, cancel)
+        if shorter is not None and len(shorter) < len(solution):
+            replay = cube.entered()
+            for move in shorter:
+                replay.apply_move(move)
+            if replay.is_solved():
+                solution = shorter
     from solver.cycle_finishes import shorten_cycle_finish
     solution=shorten_cycle_finish(cube,solution,cancel)
     from solver.solution_loops import shorten_polyhedral_word
     solution = shorten_polyhedral_word(cube, solution, cancel)
     if third_order_minx and (minx_budget is None or minx_budget > 0):
-        from solver.megaminx_routes import finish_tail
-        return finish_tail(cube, solution, cancel, progress)
+        from solver.megaminx_routes import finish_reflected, finish_tail
+        solution = finish_tail(cube, solution, cancel, progress)
+        if minx_budget is None:
+            solution = finish_reflected(cube, solution, cancel, progress)
     return solution
 
 
-def _solve_and_optimize(cube,cancel=None,progress=None):
+def _solve_and_optimize(cube,cancel=None,progress=None,*,solution=None):
     """Solve an entered state, optionally trimming greedy reduction output."""
     if cube.is_solved():
         return ()
-    solution=_solve_polyhedral_raw(cube,cancel,progress)
+    if solution is None:
+        solution=_solve_polyhedral_raw(cube,cancel,progress)
     if cube.puzzle_kind == 'skewb_ultimate' and len(solution) <= 16:
         return solution
     if cube.puzzle_kind=='pentahedron' and cube.n>=4 and len(solution)>1:
         from solver.polyhedral_optimize import optimize_solution
         from solver.pentahedron_reduce import core_injection
         from solver.pentahedron_high import improve_pentahedron, shorten_pentahedron
-        refine=lambda word:shorten_pentahedron(cube,word,cancel)
         target=_OPTIMIZE_TARGETS.get((cube.puzzle_kind,cube.n))
+        solution = improve_pentahedron(cube, solution, cancel, progress)
         if target is not None and len(solution) <= target:
-            return improve_pentahedron(cube, solution, cancel, progress)
+            return solution
         candidates=[solution]
         try:
             injected=core_injection(cube,cancel)
@@ -678,7 +734,7 @@ def _solve_and_optimize(cube,cancel=None,progress=None):
                                      cancel=cancel,progress=progress,cache_prefixes=True)
             if len(result)<len(best):
                 best=result
-        return refine(best)
+        return shorten_pentahedron(cube, best, cancel)
     plan=_optimize_plan(cube)
     if plan and len(solution)>1:
         from solver.polyhedral_optimize import optimize_solution
@@ -689,8 +745,7 @@ def _solve_and_optimize(cube,cancel=None,progress=None):
         else:
             resolver=lambda work:_solve_polyhedral_raw(work,cancel)
         solution=optimize_solution(cube,solution,resolver,budget=budget,
-                                   target=target,cancel=cancel,progress=progress,
-                                   cache_prefixes=cube.puzzle_kind=='war_drum')
+                                   target=target,cancel=cancel,progress=progress)
     return solution
 
 
@@ -762,6 +817,9 @@ def _solve_polyhedral_raw(cube,cancel=None,progress=None):
     if cube.puzzle_kind=='void_cube':
         from solver.void_cube import solve_void_cube
         return solve_void_cube(cube,cancel,progress)
+    if cube.puzzle_kind=='void_tower':
+        from solver.void_tower import solve_void_tower
+        return solve_void_tower(cube,cancel,progress)
     if cube.puzzle_kind=='void_minx':
         from solver.void_minx import solve_void_minx
         return solve_void_minx(cube,cancel,progress)
@@ -776,7 +834,10 @@ def _solve_polyhedral_raw(cube,cancel=None,progress=None):
             return solve_minx(cube,cancel,progress)
         from solver.polyhedral_reduction import solve_high_minx
         return solve_high_minx(cube,cancel,progress)
-    if cube.puzzle_kind in ('dayan_dino_skewb','dino_skewb','mosaic','tins','pyraminx','moyu','skewb','dino','fto','eight_petals','void_tower','skewb_ultimate'):
+    if cube.puzzle_kind=='fto' and cube.n==3:
+        from solver.fto import solve_three_layer_fto
+        return solve_three_layer_fto(cube,cancel,progress)
+    if cube.puzzle_kind in ('dayan_dino_skewb','dino_skewb','mosaic','tins','pyraminx','moyu','skewb','dino','fto','eight_petals','skewb_ultimate'):
         from solver.polyhedral_reduction import solve_tetrahedral
         return solve_tetrahedral(cube,cancel,progress)
     raise ValueError('Unsupported puzzle family')

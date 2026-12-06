@@ -13,6 +13,7 @@ import os
 import re
 import sys
 import time
+from threading import Event
 
 from solver.result import SolveResult, SolveStage
 
@@ -93,6 +94,53 @@ def verify_3x3(facelets):
     if s != _tcubie.CUBE_OK:
         return False, s
     return True, ""
+
+
+def short_body_words(facelets, seconds, cancelled, max_length=22):
+    """Collect different two-phase solves for models with visible centre twists."""
+    face = _tface.FaceCube()
+    if face.from_string(_build_cubestring(facelets)) != _tcubie.CUBE_OK:
+        return ()
+    cubies = face.to_cubie_cube()
+    if cubies.verify() != _tcubie.CUBE_OK:
+        return ()
+    return short_cubie_words(cubies, seconds, cancelled, max_length)
+
+
+def short_cubie_words(cubies, seconds, cancelled, max_length=22, *, grips=(0, 3, 1, 4, 2, 5)):
+    """Collect bounded two-phase routes for a verified cubie-coordinate state."""
+    words = set()
+
+    class BodyProbe(sv.SolverThread):
+        def search(self, flip, twist, slice_sorted, dist, togo_phase1):
+            if cancelled():
+                raise InterruptedError()
+            if time.monotonic() >= self.start_time + self.timeout or len(words) >= 96:
+                self.terminated.set()
+                return
+            super().search(flip, twist, slice_sorted, dist, togo_phase1)
+
+        def search_phase2(self, corners, ud_edges, slice_sorted, dist, togo_phase2):
+            if self.terminated.is_set() or self.phase2_done:
+                return
+            if togo_phase2 == 0 and slice_sorted == 0:
+                self.phase2_done = True
+                moves = self.sofar_phase1 + self.sofar_phase2
+                if self.inv:
+                    moves = [(move // 3) * 3 + (2 - move % 3) for move in reversed(moves)]
+                turns = (sv.Move(sv.sy.conj_move[sv.N_MOVE * 16 * self.rot + move]).name
+                         for move in moves)
+                words.add(tuple(turn[0] + _MOVE_SUFFIX[turn[1]] for turn in turns))
+                return
+            super().search_phase2(corners, ud_edges, slice_sorted, dist, togo_phase2)
+
+    for grip in grips:
+        if len(words) >= 96:
+            break
+        worker = BodyProbe(cubies, grip % 3, grip // 3, 0, seconds / len(grips), time.monotonic(),
+                           [], Event(), [max_length + 1])
+        worker.run()
+    return words
 
 
 def solve_3x3(facelets, max_length=20, timeout=3.0, minimize=False):

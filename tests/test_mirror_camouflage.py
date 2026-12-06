@@ -68,3 +68,25 @@ def test_checkpoint_preserves_anchored_silver_panels_and_frames():
     assert type(restored) is type(source)
     assert restored.frames==source.frames and restored.colors==source.colors
     with pytest.raises(InterruptedError):solve_cuboid(restored,cancel=lambda:True)
+
+
+def test_silver_camouflage_uses_the_entered_frames_when_a_scramble_is_available(monkeypatch):
+    from solver import cuboid_search
+    from solver.polyhedral import inverse_word
+
+    source=CuboidCube.solved(KIND)
+    scramble(source,8,20261206)
+    assert source.history
+    undo=inverse_word(source.history,4)
+    called=[]
+
+    def solve_from_entry(entered,cancel,progress):
+        assert entered.history is None
+        assert entered.frames==source.frames
+        called.append(True)
+        return undo
+
+    monkeypatch.setattr(cuboid_search,'solve_bandaged_cuboid',solve_from_entry)
+    moves=solve_cuboid(source)
+    assert called and source.history
+    assert source.clone().apply_moves(moves).is_solved()

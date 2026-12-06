@@ -3,11 +3,15 @@ from collections import Counter
 
 import pytest
 
+from cube.coordinates import coord_values
+from cube.ghost import inverse_move
 from cube.mastermorphix import (MastermorphixCube, equivalent_placements,
-                                piece_colors, position_kind, positions_for_order,
+                                make_piece, piece_colors, position_kind, positions_for_order,
                                 piece_geometry, cut_boundaries, placements, dot, NORMALS)
 from cube.scramble import random_scramble
-from solver.mastermorphix import solve_mastermorphix
+from renderer.turn import decompose_move
+from solver.mastermorphix import center_solution, solve_mastermorphix
+from solver.nxn_orbits import expand
 
 
 def test_two_order_mastermorphix_input_shapes_and_solve_replay():
@@ -41,6 +45,36 @@ def test_three_order_mastermorphix_keeps_existing_solver_path():
     assert cube.is_solved()
 
 
+def test_center_correction_combines_twists_without_moving_shape_pieces():
+    cube = MastermorphixCube.solved()
+    cube.apply_moves("U F' B' D2 L2 D".split() * 3)
+    assert not cube.is_solved()
+    moves = center_solution(cube.center_twists())
+    assert len(moves) <= 18
+    cube.apply_moves(moves)
+    assert cube.is_solved()
+
+
+@pytest.mark.parametrize("order", (4, 5, 9))
+def test_mastermorphix_inner_band_matches_compound_wide_turn(order):
+    cube = MastermorphixCube.solved(n=order)
+    cube.apply_moves(["U", "R", "F'"])
+    expected = cube.clone()
+    actual = cube.clone()
+    layer = coord_values(order)[-2]
+    atoms = [("R", layer, 1), ("U", layer, 3), ("F", layer, 2)]
+    moves = expand(atoms, order, inner_turns=True)
+    assert len(moves) == len(atoms)
+    for move in moves:
+        step, = decompose_move(move, order)
+        assert step.layers == (layer,)
+    actual.apply_moves(moves)
+    expected.apply_moves(expand(atoms, order))
+    assert actual.cubies == expected.cubies
+    actual.apply_moves([inverse_move(move) for move in reversed(moves)])
+    assert actual.cubies == cube.cubies
+
+
 def test_four_order_mastermorphix_scramble_preserves_piece_identity():
     cube = MastermorphixCube.solved(n=4)
     cube.apply_moves(random_scramble(4, random.Random(0), "mastermorphix"))
@@ -49,11 +83,17 @@ def test_four_order_mastermorphix_scramble_preserves_piece_identity():
         matches = equivalent_placements(piece, cube.palette, 4)
         assert any(match.home == piece.home for match in matches)
 
-    result = solve_mastermorphix(cube)
+    entered = MastermorphixCube({p: make_piece(piece.home, p, piece.frame, 4)
+                                for p, piece in cube.cubies.items()}, n=4)
+    result = solve_mastermorphix(entered.clone())
 
     assert result.success, result.message
-    cube.apply_moves(result.moves)
-    assert cube.is_solved()
+    assert result.move_count < 175
+    assert any(move.startswith("@B") for move in result.moves)
+    entered.apply_moves(result.moves)
+    assert entered.is_solved()
+    entered.apply_moves(inverse_move(move) for move in reversed(result.moves))
+    assert entered.cubies == cube.cubies
 
 
 def test_five_order_mastermorphix_keeps_fixed_centers_and_replays_shape():
@@ -82,6 +122,43 @@ def test_six_through_nine_order_mastermorphix_solve_random_scrambles():
         assert result.success, (order, result.message)
         cube.apply_moves(result.moves)
         assert cube.is_solved(), order
+
+
+@pytest.mark.parametrize("order,max_steps,max_wings", ((5, 355, 100), (8, 930, 270), (9, 1480, 285)))
+def test_shape_equivalent_pieces_shorten_app_solve_and_keep_exact_inverse(order, max_steps, max_wings):
+    from scripts.audit_solvers import make_sample
+    from services.solve_service import CancelToken, SolveService
+
+    entered, _ = make_sample("mastermorphix", order, 20261203, cover=True)
+    snapshot = entered.clone()
+    results = []
+    SolveService()._run(entered, results.append, None, CancelToken())
+    result, = results
+
+    assert result.success, result.message
+    assert result.move_count <= max_steps
+    assert sum(len(stage.moves) for stage in result.stages if stage.name == "nxn_wings") <= max_wings
+    assert entered.cubies == snapshot.cubies
+    entered.apply_moves(result.moves)
+    assert entered.is_solved()
+    entered.apply_moves([inverse_move(move) for move in reversed(result.moves)])
+    assert entered.cubies == snapshot.cubies
+
+
+def test_matching_wing_assignment_repairs_parity_without_changing_shapes():
+    from solver.nxn_optimize import equivalent_wing_permutations
+    from solver.nxn_orbits import parity
+
+    positions = tuple(range(6))
+    classes = {i: i // 3 for i in positions}
+    original = [3, 2, 1, 0, 4, 5]
+    choices = list(equivalent_wing_permutations(positions, original, classes))
+
+    assert choices
+    for choice in choices:
+        assert sorted(choice) == list(positions)
+        assert not parity(choice)
+        assert [classes[i] for i in choice] == [classes[i] for i in original]
 
 
 @pytest.mark.parametrize("order", range(4, 10))

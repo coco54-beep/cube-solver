@@ -170,6 +170,14 @@ def _parity(cube):
 
 
 def _solve_two(cube,cancel,progress):
+    from solver.square2_short import solve_short
+
+    candidate = solve_short(cube, cancel)
+    if candidate is not None:
+        check = cube.clone()
+        check.apply_moves(candidate)
+        if check.is_solved():
+            return candidate
     cycles,pairs = _orbits(cancel)
     work = cube.clone()
     base = []
@@ -228,68 +236,77 @@ def _solve_two(cube,cancel,progress):
     return simplify(base+best)
 
 
-def _solve_super(cube,cancel,progress):
-    from solver.square1 import solve_square1
-    work = cube.clone()
+def _shared_slices(cube, outer, inner):
+    """Combine two projected plans before each real four-layer slice."""
+    def groups(word, layers):
+        blocks = [[]]
+        for move in word:
+            if move.axis == 2:
+                blocks.append([])
+            else:
+                blocks[-1].append(cube.move(layers[move.axis], move.amount))
+        return blocks
+
+    pairs = (groups(outer, (0, 3)), groups(inner, (1, 2)))
+    slices = max(map(len, pairs)) - 1
+    if any((len(blocks) - 1) % 2 != cube.middle for blocks in pairs):
+        raise ValueError('square1.error.replay')
     result = []
-    # Keep outer layers at a legal slash boundary while solving the inner pair.
-    for layer in (0,3):
-        ring = work.slots[layer*12:layer*12+12]
-        legal = [k for k in range(12) if ring[(k-1)%12] != ring[k]
-                 and ring[(k+5)%12] != ring[(k+6)%12]]
-        amount = min(legal,key=lambda k:min(k,12-k))
-        if amount:
-            move = work.move(layer,amount)
-            work.apply_move(move)
-            result.append(move)
-    from time import monotonic
-
-    def solve_pair(pair,layers,plans):
-        def attempt(first,second,limit):
-            trial=work.clone()
-            prefix=[]
-            for layer,amount in zip(layers,(first,second)):
-                if amount:
-                    move=trial.move(layer,amount)
-                    trial.apply_move(move)
-                    prefix.append(move)
-            try:
-                projected=trial.projection(pair)
-            except ValueError:
-                return None
-            deadline=None if limit is None else monotonic()+limit
-            try:
-                word=solve_square1(projected,cancel,progress,optimize_budget=0,
-                                   failed_limit=1000000,
-                                   hard_deadline=deadline)
-            except TimeoutError:
-                return None
-            for move in word:
-                target=trial.move(trial.layer_count if move.axis==2
-                                  else layers[move.axis],move.amount)
-                trial.apply_move(target)
-                prefix.append(target)
-            return trial,prefix
-        for first,second,limit in plans:
-            got=attempt(first,second,limit)
-            if got is not None:
-                return got
-        first,second,_=plans[0]
-        return attempt(first,second,None)
-
-    for pair,layers in ((1,(1,2)),(0,(0,3))):
-        _check(cancel)
-        if pair == 1:
-            plans=((2,2,3.0),(1,0,2.0),(9,0,2.0),(6,0,2.0),(0,1,2.0),
-                   (0,6,2.0),(10,0,2.0),(0,9,2.0),(1,1,2.0),(0,0,2.0))
-        else:
-            plans=((0,0,None),)
-        work,moves=solve_pair(pair,layers,plans)
-        result.extend(moves)
-        # The SQ-1 solver also restores the shared half-centre orientation.
-        # Thus the second pass has even slash parity and restores the inner
-        # pair it temporarily toggles, without pretending slashes are separate.
+    for i in range(slices + 1):
+        for blocks in pairs:
+            if i < len(blocks):
+                result.extend(blocks[i])
+        if i < slices:
+            # A pair that is already solved can absorb an even number of
+            # extra slashes without turning its rings or changing its result.
+            result.append(cube.move(cube.layer_count))
     return simplify(result)
+
+
+def _solve_super(cube,cancel,progress):
+    from time import monotonic
+    from cube.square1 import Square1Move
+    from solver.square1 import solve_square1
+
+    def attempt(projected, offsets, budget, limit, callback=None):
+        trial = projected.clone()
+        prefix = tuple(Square1Move(axis, amount) for axis, amount in enumerate(offsets) if amount)
+        trial.apply_moves(prefix)
+        try:
+            tail = solve_square1(trial, cancel, callback, optimize_budget=budget,
+                                 failed_limit=1000000, hard_deadline=monotonic() + limit if limit else None)
+        except TimeoutError:
+            return None
+        return prefix + tail
+
+    projections = [cube.projection(pair) for pair in (0, 1)]
+    offsets = ((0, 0), (2, 2), (9, 0), (0, 9))
+    options = [[], []]
+    for index, projected in enumerate(projections):
+        for turns in offsets:
+            route = attempt(projected, turns, .25, 1.25, progress)
+            if route is not None:
+                options[index].append(route)
+                break
+        if not options[index]:
+            options[index].append(attempt(projected, (0, 0), .25, None, progress))
+
+    best = _shared_slices(cube, options[0][0], options[1][0])
+    if len(best) <= 35:
+        return best
+    for index, projected in enumerate(projections):
+        for turns in ((2, 2), (9, 0)):
+            _check(cancel)
+            route = attempt(projected, turns, .12, .55)
+            if route is None or route in options[index]:
+                continue
+            options[index].append(route)
+            for outer in options[0]:
+                for inner in options[1]:
+                    candidate = _shared_slices(cube, outer, inner)
+                    if len(candidate) < len(best):
+                        best = candidate
+    return best
 
 
 def solve_square_family(cube,cancel=None,progress=None):

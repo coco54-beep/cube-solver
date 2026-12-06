@@ -142,12 +142,12 @@ def solve_mirror_skewb(cube, cancel=None, progress=None):
     if residual.is_solved():
         return prefix
     try:
-        return _solve_complete(cube, cancel)
+        return _solve_complete(cube, cancel, finish_depth=5)
     except (ValueError, KeyError, IndexError):
         return solve_oriented_mirror(cube, cancel, progress)
 
 
-def _solve_complete(cube, cancel=None):
+def _solve_complete(cube, cancel=None, *, finish_depth=0):
     (moves, order, full, loc, sticker_trans, rank_a, rank_b, rank_c,
      table_a, table_b, dist, centre_next, sub12, sub24, rank_of,
      homes, hidx) = _mirror_model()
@@ -161,6 +161,20 @@ def _solve_complete(cube, cancel=None):
     for i, move in enumerate(moves):
         inverse[i] = next(j for j, other in enumerate(moves)
                           if other == move.inverse(order))
+    finishes = {(goal, 0): ()}
+    frontier = [(goal, 0)]
+    for _ in range(finish_depth):
+        following = []
+        for index, (stickers, state) in enumerate(frontier):
+            if index % 256 == 0 and cancel and cancel():
+                raise InterruptedError()
+            suffix = finishes[stickers, state]
+            for mi in range(len(moves)):
+                child = stickers.translate(sticker_trans[mi]), centre_next[mi][state]
+                if child not in finishes:
+                    finishes[child] = (inverse[mi],) + suffix
+                    following.append(child)
+        frontier = following
     path = []
     nodes = [0]
 
@@ -175,14 +189,21 @@ def _solve_complete(cube, cancel=None):
         hc = dist[state]
         return h if h > hc else hc
 
-    def search(stickers, state, depth, bound, last_axis):
+    def search(stickers, state, depth, bound, last_axis, h):
         nodes[0] += 1
         if nodes[0] & 4095 == 0 and cancel and cancel():
             raise InterruptedError()
-        h = heuristic(stickers, state)
         if depth + h > bound:
             return depth + h
         if state == 0 and stickers == goal:
+            return -1
+        if finish_depth and bound - depth <= finish_depth:
+            ending = finishes.get((stickers, state))
+            if ending is None:
+                return depth + finish_depth + 1
+            if depth + len(ending) > bound:
+                return depth + len(ending)
+            path.extend(ending)
             return -1
         key = (stickers, state)
         seen = table.get(key)
@@ -198,9 +219,9 @@ def _solve_complete(cube, cancel=None):
             nstate = centre_next[mi][state]
             children.append((heuristic(nxt, nstate), mi, nxt, nstate))
         children.sort()
-        for _, mi, nxt, nstate in children:
+        for distance, mi, nxt, nstate in children:
             path.append(mi)
-            result = search(nxt, nstate, depth + 1, bound, moves[mi].axis)
+            result = search(nxt, nstate, depth + 1, bound, moves[mi].axis, distance)
             if result == -1:
                 return -1
             if result < minimum:
@@ -208,12 +229,13 @@ def _solve_complete(cube, cancel=None):
             path.pop()
         return minimum
 
-    bound = heuristic(start, centre)
+    distance = heuristic(start, centre)
+    bound = distance
     while bound <= 40:
         if cancel and cancel():
             raise InterruptedError()
         table = {}
-        result = search(start, centre, 0, bound, -1)
+        result = search(start, centre, 0, bound, -1, distance)
         if result == -1:
             break
         if result >= (1 << 30):

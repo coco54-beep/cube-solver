@@ -229,6 +229,7 @@ class PhaseTable:
             self.parents.byteswap()
         self.actions = base64.b64decode(record['actions'])
         self.macros = tuple(tuple(Move(*m) for m in word) for word in record['macros'])
+        self.undo = tuple(inverse_word(word, order) for word in self.macros)
         if not self.width or len(self.states) != self.width*len(self.parents) or len(self.actions) != len(self.parents):
             raise ValueError('Invalid cuboid phase table')
 
@@ -249,7 +250,7 @@ class PhaseTable:
             return None
         result = []
         while self.actions[index] != 255:
-            result.extend(inverse_word(self.macros[self.actions[index]], self.order))
+            result.extend(self.undo[self.actions[index]])
             index = self.parents[index]
         return tuple(result)
 
@@ -341,37 +342,23 @@ def equivalent_labels(kind, state):
 
 
 def solve_fixed_cuboid(cube, cancel=None, progress=None):
+    from solver.cuboid_routes import fixed_words
+
     canonical = normalize(cube, cancel)
     if cancel and cancel():
         raise InterruptedError()
-    tables = phase_tables(cube.puzzle_kind)
-    geometry = mechanism(cube.puzzle_kind)[0].geometry
     state = panel_state(canonical)
-    for labels in equivalent_labels(cube.puzzle_kind, state):
-        if cancel and cancel():
-            raise InterruptedError()
-        current = tuple(labels); word = []; valid = True
-        for phase, table in enumerate(tables):
-            local = {p: i for i, p in enumerate(table.points)}
-            projected = bytes(local[current[p]] for p in table.points)
-            moves = table.solve(projected)
-            if moves is None:
-                valid = False; break
-            for move in moves:
-                current = compose(current, geometry.permutation(move))
-            word.extend(moves)
-            if progress:
-                progress(phase+1, len(tables))
-        if not valid:
-            continue
-        moves = simplify(word, 4)
+    for moves in fixed_words(canonical, state, cancel):
         replay = cube.entered()
         for move in moves:
             if cancel and cancel():
                 raise InterruptedError()
+            if not replay.can_apply(move):
+                break
             replay.apply_move(move)
-        if replay.is_solved():
-            if progress:
-                progress(1, 1)
-            return moves
+        else:
+            if replay.is_solved():
+                if progress:
+                    progress(1, 1)
+                return moves
     raise ValueError('cuboid.identity_unreachable')

@@ -1,4 +1,5 @@
 """Compile the exact anchored Circle 2 subgroup; SymPy is offline only."""
+import argparse
 import heapq
 import json
 import sys
@@ -7,9 +8,23 @@ from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from sympy.combinatorics import Permutation,PermutationGroup
 import numpy as np
-from cube.circle_cube import Circle2Cube
+from cube.circle_cube import Circle2Cube, KINDS
 from cube.polyhedral import Move,PolyhedralPuzzle
-from solver.circle2_group import fingerprint
+from solver.circle2_group import fingerprint, table
+
+
+def shorten_planet(kind):
+    from tools.shorten_stabilizer_rows import shorten_rows
+
+    cube = PolyhedralPuzzle(kind, 3)
+    data = table(kind)
+    rows = data['transversals']
+    before = sum(len(entry['word']) for row in rows for entry in row.values())
+    shorten_rows(cube, data['base'], rows)
+    after = sum(len(entry['word']) for row in rows for entry in row.values())
+    path = Path(__file__).resolve().parents[1] / 'solver' / 'data' / (kind + '_group.bin')
+    path.write_bytes(zlib.compress(json.dumps(data, separators=(',', ':')).encode('utf-8'), 9))
+    print(kind, 'transversal moves', before, '->', after, flush=True)
 
 
 def inverse(p):
@@ -107,7 +122,21 @@ def build(kind='circle_2'):
     path=Path('solver/data')/('circle2_group.bin' if kind=='circle_2' else kind+'_group.bin')
     path.write_bytes(zlib.compress(json.dumps(data,separators=(',',':')).encode(),9))
     print('verified',verified,'order',group.order(),'bytes',path.stat().st_size,flush=True)
+    if kind in KINDS:
+        table.cache_clear()
+        shorten_planet(kind)
 
 
 if __name__=='__main__':
-    for kind in sys.argv[1:] or ('circle_2',):build(kind)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('kinds', nargs='*')
+    parser.add_argument('--shorten-existing', action='store_true')
+    args = parser.parse_args()
+    if args.shorten_existing:
+        for kind in args.kinds or KINDS:
+            if kind not in KINDS:
+                parser.error('Shortening existing tables applies to the fixed planet masks')
+            shorten_planet(kind)
+    else:
+        for kind in args.kinds or ('circle_2',):
+            build(kind)

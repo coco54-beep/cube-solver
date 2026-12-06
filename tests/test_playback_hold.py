@@ -106,18 +106,34 @@ def test_hold_zero_advances_immediately():
     assert sc._hold_ev is None
 
 
-def test_high_order_inner_turn_plays_and_reverses_as_one_step(monkeypatch):
+@pytest.mark.parametrize('kind', ('cube', 'mastermorphix', 'rhombic_4', 'rhombic_mask_4',
+                                  'mirror', 'ghost', 'trajber', 'caneball_4'))
+def test_high_order_inner_turn_plays_and_reverses_as_one_step(monkeypatch, kind):
     from cube.cube_n import CubeN
-    from cube.ghost import band_token
+    from cube.ghost import GhostCube, band_token
     from cube.coordinates import coord_values
+    from cube.mastermorphix import MastermorphixCube
+    from cube.mirror import MirrorCube
+    from cube.solid_shape_mods import FACTORIES
 
     app = ps._app()
-    app.n, app.cube = 14, CubeN.solved(14)
+    if kind == 'cube':
+        app.n, app.cube = 14, CubeN.solved(14)
+        coordinates = tuple(coord_values(app.n)[::-1][2:4])
+        label = 'R[3,4]'
+    else:
+        factories = {**FACTORIES, 'mastermorphix': MastermorphixCube,
+                     'mirror': MirrorCube, 'ghost': GhostCube}
+        app.n = 5 if kind == 'mastermorphix' else 4
+        app.cube = factories[kind].solved(n=app.n)
+        if kind == 'ghost':
+            app.cube.apply_moves(app.cube.alignment_moves())
+        coordinates = (coord_values(app.n)[-2],)
+        label = 'R[2]'
     screen = PlaybackScreen()
     screen.build_ui()
     screen.view = _FakeView()
     screen._work = app.cube.clone()
-    coordinates = tuple(coord_values(app.n)[::-1][2:4])
     token = band_token(0, coordinates, -90)
     screen._moves = [token]
     steps = []
@@ -130,7 +146,7 @@ def test_high_order_inner_turn_plays_and_reverses_as_one_step(monkeypatch):
     screen._idx = -1
     screen._advance()
     assert steps == [(coordinates, -90)]
-    assert 'R[3,4]' in screen.lbl_stage.text
+    assert label in screen.lbl_stage.text
     moved = screen._work.clone()
 
     screen._play_move(token, reverse=True)

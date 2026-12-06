@@ -1,10 +1,11 @@
-"""Two-phase optimal solver for the order-3 Mirror Tower.
+"""Solve the order-3 Mirror Tower with moving-piece and centre distances.
 
 Phase 1 solves the 24 movable markers with a full God's-algorithm table
 (11520x324). Phase 2 fixes the fixed centres with a small table of group
-elements that leave the movable markers untouched. Assets are produced by
-scripts/build_mirror_tower_tables.py.
+elements that leave the movable markers untouched. A joint search can then
+shorten the complete solve. Assets are produced by build_mirror_tower_tables.py.
 """
+from array import array
 from collections import deque
 from functools import lru_cache
 import json
@@ -57,6 +58,99 @@ def _tables():
     return table, centers
 
 
+@lru_cache(maxsize=1)
+def _joint_model():
+    moves, perms, *ranks = model()
+    actions = tuple(tuple(array('H', (rank[tuple(p[v] for v in state)] for state in rank))
+                          for rank in ranks) for p in perms)
+    goal = tuple(rank[tuple(range(i, i + 12))] for i, rank in zip((0, 12, 24), ranks))
+    inverse = tuple(moves.index(move.inverse(3)) for move in moves)
+
+    centres = bytearray([255]) * len(ranks[2])
+    centres[goal[2]] = 0
+    queue = deque([goal[2]])
+    while queue:
+        state = queue.popleft()
+        for _, _, action in actions:
+            child = action[state]
+            if centres[child] == 255:
+                centres[child] = centres[state] + 1
+                queue.append(child)
+
+    finishes = {goal: ()}
+    frontier = [goal]
+    for _ in range(4):
+        following = []
+        for state in frontier:
+            for i, action in enumerate(actions):
+                child = tuple(row[index] for row, index in zip(action, state))
+                if child not in finishes:
+                    finishes[child] = (inverse[i],) + finishes[state]
+                    following.append(child)
+        frontier = following
+    return actions, centres, finishes, ranks
+
+
+def _joint_solution(markers, table, best, budget, cancel):
+    moves = model()[0]
+    actions, centres, finishes, ranks = _joint_model()
+    start = tuple(rank[markers[i:i+12]] for i, rank in zip((0, 12, 24), ranks))
+    stride = len(ranks[0])
+    deadline = monotonic() + budget
+    nodes = 0
+    path = []
+
+    def distance(state):
+        a, b, c = state
+        return max(table[b * stride + a], centres[c])
+
+    def search(state, remaining, previous_axis):
+        nonlocal nodes
+        nodes += 1
+        if nodes % 128 == 0:
+            if cancel and cancel():
+                raise InterruptedError()
+            if monotonic() >= deadline:
+                raise TimeoutError()
+        if remaining <= 4:
+            ending = finishes.get(state)
+            if ending is not None and len(ending) <= remaining:
+                path.extend(ending)
+                return True
+            return False
+        if seen.get(state, -1) >= remaining:
+            return False
+        seen[state] = remaining
+        a, b, c = state
+        children = []
+        for i, (pa, pb, pc) in enumerate(actions):
+            if moves[i].axis == previous_axis:
+                continue
+            child = pa[a], pb[b], pc[c]
+            estimate = distance(child)
+            if estimate < remaining:
+                children.append((estimate, i, child))
+        for _, i, child in sorted(children):
+            path.append(i)
+            if search(child, remaining - 1, moves[i].axis):
+                return True
+            path.pop()
+        return False
+
+    try:
+        for bound in range(distance(start), len(best)):
+            if cancel and cancel():
+                raise InterruptedError()
+            if monotonic() >= deadline:
+                break
+            seen = {}
+            if search(start, bound, -1):
+                return tuple(path)
+    except TimeoutError:
+        pass
+    return best
+
+
 def solve_mirror_tower(cube, cancel=None, progress=None,optimize_budget=.15):
     if cube.is_solved():
         return ()
@@ -72,7 +166,6 @@ def solve_mirror_tower(cube, cancel=None, progress=None,optimize_budget=.15):
 
     st = tuple(cube.labeled_state())
     initial=st
-    goal = tuple(range(36))
     word = []
     dist = table[moving_index(st)]
     while dist > 0:
@@ -97,6 +190,7 @@ def solve_mirror_tower(cube, cancel=None, progress=None,optimize_budget=.15):
         inverse[i] = next(j for j, m2 in enumerate(moves) if m2 == m.inverse(3))
     for mi in reversed(entry):
         word.append(inverse[mi])
+    candidates = (tuple(word),)
     if optimize_budget>0:
         deadline=monotonic()+optimize_budget
         visited=set()
@@ -118,11 +212,18 @@ def solve_mirror_tower(cube, cancel=None, progress=None,optimize_budget=.15):
                 if table[moving_index(nxt)]==distance-1:
                     descend(nxt,distance-1,path+(mi,))
         descend(initial,table[moving_index(initial)],())
-        word=list(best)
-    solution = tuple(moves[mi] for mi in word)
-    replay = cube.clone()
-    for move in solution:
-        replay.apply_move(move)
-    if not replay.is_solved():
-        raise ValueError("Mirror tower solution did not restore its shape")
-    return solution
+        candidates = (best,)
+        if table[moving_index(initial)] < len(best):
+            joint = _joint_solution(initial, table, best, optimize_budget, cancel)
+            if joint != best:
+                candidates = (joint, best)
+    for candidate in candidates:
+        solution = tuple(moves[mi] for mi in candidate)
+        replay = cube.clone()
+        for move in solution:
+            if cancel and cancel():
+                raise InterruptedError()
+            replay.apply_move(move)
+        if replay.is_solved():
+            return solution
+    raise ValueError("Mirror tower solution did not restore its shape")

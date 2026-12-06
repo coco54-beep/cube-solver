@@ -115,8 +115,11 @@ def _replay_solved(cube,word,cancel=None):
 
 
 def shorten_polyhedral_word(cube,word,cancel=None):
+    from cube.pentagonal_prism import KINDS as PENTAGONAL_PRISMS
+
     original=tuple(word)
     candidate=original
+    two_turn_bridges = cube.puzzle_kind in PENTAGONAL_PRISMS or cube.puzzle_kind == 'masterball'
     rewrite = cube.puzzle_kind in _REWRITE_KINDS or (cube.puzzle_kind == 'megaminx' and cube.n == 3)
     if rewrite and len(cube.colors)<=256 and len(original)>32:
         from solver.pentahedron_high import _rewrite
@@ -125,14 +128,14 @@ def shorten_polyhedral_word(cube,word,cancel=None):
         candidate=_commute_reduce(cube,candidate,cancel,
                                   budget=min(1.5,0.15+len(candidate)/6000.0))
     candidate=shorten_visible_loops(cube,candidate,cancel)
-    if len(candidate)>64:
-        candidate=_state_bridges(cube,candidate,cancel)
+    if len(candidate) > (24 if two_turn_bridges else 64):
+        candidate=_state_bridges(cube,candidate,cancel,two_turns=two_turn_bridges)
     if len(candidate)>=len(original):return original
     return tuple(candidate) if _replay_solved(cube,candidate,cancel) else original
 
 
-def _state_bridges(cube, word, cancel=None, budget=.75):
-    """Choose the cheapest route through recorded states and one-turn shortcuts."""
+def _state_bridges(cube, word, cancel=None, budget=.75, *, two_turns=False):
+    """Choose the cheapest route through recorded states and short bridges."""
     from solver.polyhedral_optimize import _atoms
     try:
         import numpy as np
@@ -175,19 +178,29 @@ def _state_bridges(cube, word, cancel=None, budget=.75):
     atoms = _atoms(cube)[:action_limit]
     if not atoms:
         return tuple(word)
+    if two_turns and (len(states) * len(atoms) * (len(state) + 100)) > 8 * 1024 * 1024:
+        two_turns = False
     indices = np.empty((len(atoms), len(state)), dtype=dtype)
     for index, move in enumerate(atoms):
         if not check():
             return tuple(word)
         indices[index] = action(move)
     actions.clear()
+    returns = tuple(m.inverse(cube.geometry.spec.turn_order) for m in atoms)
+
+    def neighbors(state):
+        source = np.frombuffer(state, dtype=np.uint8)
+        return tuple(row.tobytes() for row in source[indices])
 
     # Scan backwards so the cost of following any shortcut is already known.
     # Repeated full-colour states can be reached for free. Store their cheapest
     # suffix, which need not belong to their last occurrence.
     last_index = len(states)-1
     successors = [None] * last_index
-    best_suffix = {states[-1]: (0, last_index)}
+    best_suffix = {states[-1]: (0, last_index, ())}
+    if two_turns:
+        for state, back in zip(neighbors(states[-1]), returns):
+            best_suffix.setdefault(state, (1, last_index, (back,)))
     first_searched = last_index
     next_cost = 0
     for index in range(last_index-1, -1, -1):
@@ -195,27 +208,30 @@ def _state_bridges(cube, word, cancel=None, budget=.75):
             break
         state = states[index]
         cost = next_cost + 1
-        end, turn = index+1, word[index]
+        end, turns = index+1, (word[index],)
         repeated = best_suffix.get(state)
         if repeated is not None and repeated[0] < cost:
-            cost, end = repeated
-            turn = None
-        source = np.frombuffer(state, dtype=np.uint8)
-        for move, target in zip(atoms, source[indices]):
-            shorter = best_suffix.get(target.tobytes())
+            cost, end, turns = repeated
+        targets = neighbors(state)
+        for move, target in zip(atoms, targets):
+            shorter = best_suffix.get(target)
             if shorter is not None and shorter[0] + 1 < cost:
                 cost, end = shorter[0] + 1, shorter[1]
-                turn = move
-        successors[index] = end, turn
-        best_suffix[state] = cost, index
+                turns = (move,) + shorter[2]
+        successors[index] = end, turns
+        best_suffix[state] = cost, index, ()
+        if two_turns:
+            for target, back in zip(targets, returns):
+                previous = best_suffix.get(target)
+                if previous is None or cost + 1 < previous[0]:
+                    best_suffix[target] = cost + 1, index, (back,)
         first_searched, next_cost = index, cost
 
     result = list(word[:first_searched])
     index = first_searched
     while index < last_index:
-        index, turn = successors[index]
-        if turn is not None:
-            result.append(turn)
+        index, turns = successors[index]
+        result.extend(turns)
     result.extend(word[last_index:])
     return simplify(result, cube.geometry.spec.turn_order)
 

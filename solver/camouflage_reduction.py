@@ -119,7 +119,7 @@ class OctantModel:
         return self.corner_word(poses)
 
 
-def solve_octants(original,cancel=None,seconds=2.,maximum=12000,stats=None):
+def solve_octants(original,cancel=None,seconds=2.,maximum=12000,stats=None,*,physical_cost=False):
     """Return a verified physical word, or None when this shortcut runs out."""
     from solver.cuboid_search import packed_turn
     from solver.cuboid_static import normalize
@@ -129,6 +129,7 @@ def solve_octants(original,cancel=None,seconds=2.,maximum=12000,stats=None):
     at={f:i for i,f in enumerate(ROTATIONS)}
     raw=bytes((p%8)*24+g.aliases[p][at[f]] for p,f in enumerate(cube.frames))
     root=g.canonical(raw);records=[(root,-1,(),0)];best={root:0};queue=[(g.score(root),0,0)]
+    score_weight = 2 if physical_cost else 1
     macro_words,macro_actions,macro_masks,header=catalogue(original.puzzle_kind)
     nodes=0;found=None
     while queue and monotonic()<deadline:
@@ -142,12 +143,18 @@ def solve_octants(original,cancel=None,seconds=2.,maximum=12000,stats=None):
         while mask:
             bit=mask&-mask;mask^=bit;move=bit.bit_length()-1
             child=packed_turn(state,macro_actions[move])
-            if child!=state and best.get(child,maximum)>depth+1:
-                candidates.setdefault(child,macro_words[move])
+            edge=macro_words[move]
+            cost=depth+(len(edge) if physical_cost else 1)
+            if child!=state and best.get(child,maximum)>cost:
+                known = candidates.get(child)
+                if known is None or (physical_cost and len(edge) < len(known)):
+                    candidates[child] = edge
         ranked=heapq.nsmallest(32,((g.score(child),len(edge),child,edge) for child,edge in candidates.items()))
         for value,_,child,edge in ranked:
-            best[child]=depth+1;records.append((child,index,edge,depth+1))
-            heapq.heappush(queue,(value+depth+1,depth+1,len(records)-1))
+            cost=depth+(len(edge) if physical_cost else 1)
+            best[child]=cost;records.append((child,index,edge,cost))
+            rank=score_weight*value+cost
+            heapq.heappush(queue,(rank,cost,len(records)-1))
             if value==0 and all(f in g.goals[p] for p,f in enumerate(child)):
                 found=len(records)-1;break
             if len(records)>=maximum:break

@@ -259,7 +259,7 @@ def _corner_distances(cancel):
     return _CORNER_DISTANCES
 
 
-def _short_corner_solution(cc,cancel,seconds):
+def _short_corner_solution(cc,cancel,seconds,faces=range(6)):
     if seconds<=0:
         cancel()
         return None
@@ -277,7 +277,7 @@ def _short_corner_solution(cc,cancel,seconds):
         if max(permutation_distance[p],twist_distance[t])>remaining:return False
         if p==0 and t==0:return True
         if remaining==0:return False
-        for face in range(6):
+        for face in faces:
             # Opposite faces commute: retain one order, not neither order.
             if face==last or (last>=0 and last-face==3):continue
             for move in range(face*3,face*3+3):
@@ -301,7 +301,7 @@ def _short_corner_solution(cc,cancel,seconds):
 
 
 def solve_2x2(cube: Cube2, cancel_event=None, time_limit=5.0,
-              progress_callback=None) -> SolveResult:
+              progress_callback=None, *, search_faces=range(6)) -> SolveResult:
     """Solve entered corners; time_limit budgets short solutions, not success."""
     from cube.cube3 import Cube3
     from cube.conversion import cubies_to_facelets
@@ -330,7 +330,7 @@ def solve_2x2(cube: Cube2, cancel_event=None, time_limit=5.0,
     except (KeyError,ValueError,IndexError):
         return result(False,[],'二阶角块颜色或方向不合法')
     if cube.is_solved():return result(True,[],'')
-    moves=_short_corner_solution(cc,cancel,float(time_limit) if time_limit is not None else 5.)
+    moves=_short_corner_solution(cc,cancel,float(time_limit) if time_limit is not None else 5.,search_faces)
     description='角块距离引导搜索'
     if moves is None:
         cancel()

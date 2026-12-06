@@ -58,6 +58,14 @@ def rng():
 
 
 class TestPairing:
+    def test_wing_word_join_reduces_across_the_boundary(self):
+        from solver.reduction.rotated_pairing import _encode, _join
+
+        left = bytes(map(_encode, ('R', 'F', 'U', 'r')))
+        right = bytes(map(_encode, ("r'", "U'", 'F', 'D')))
+        assert _join(left, right) == bytes(map(_encode, ('R', 'F2', 'D')))
+        assert _join(left, b'') == left
+
     def test_solved_edges_paired(self):
         assert edges_paired(Cube4.solved())
 
@@ -254,6 +262,18 @@ class TestFullSolve:
         _apply(verify, result.moves)
         assert verify.is_solved()
         assert result.move_count <= 80
+
+    def test_inner_turns_zero_time_budget_still_solves(self):
+        # A zero refinement budget must keep the mandatory reduction route and
+        # still return a fully verified solution.
+        from cube.scramble import random_scramble
+        cube = Cube4.solved()
+        cube.apply_moves(random_scramble(4, random.Random(7), 'cube'))
+        result = solve_4x4(cube, inner_turns=True, time_budget=0)
+        assert result.success, result.message
+        verify = cube.clone()
+        _apply(verify, result.moves)
+        assert verify.is_solved()
 
     def test_result_stages(self, rng):
         faces = ["R", "L", "U", "D", "F", "B"]

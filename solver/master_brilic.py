@@ -88,6 +88,7 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
             for s in slots:core.colors[by_face[g.stickers[s].face]]=work.colors[s]
     original = solve_minx(core,cancel,progress,optimize=False)
     best = _finish_brilic(cube, plan, targets, core_indices, original, cancel, progress)
+    preferred_prefix = original
     if refine is not None:
         best = refine(best)
     if original:
@@ -95,6 +96,7 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
         try:
             shorter = solve_minx(core, cancel, optimize_budget=1.2)
             if len(shorter) < len(original):
+                preferred_prefix = shorter
                 candidate = _finish_brilic(cube, plan, targets, core_indices, shorter, cancel, None)
                 if refine is not None:
                     candidate = refine(candidate)
@@ -102,12 +104,23 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
                     best = candidate
         except ValueError:
             pass
+    if len(best) >= 350:
+        try:
+            candidate = _finish_brilic(cube, plan, targets, core_indices, preferred_prefix,
+                                       cancel, None, prepare=True)
+        except ValueError:
+            candidate = None
+        if candidate is not None:
+            if refine is not None:
+                candidate = refine(candidate)
+            if len(candidate) < len(best):
+                best = candidate
     if progress:progress(1,1)
     return best
 
 
-def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress):
-    from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word
+def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress, *, prepare=False):
+    from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word,costed_cycle_word
     from solver.nxn_orbits import three_cycles
 
     work = cube.entered()
@@ -118,6 +131,16 @@ def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress):
     if any(work.colors[s]!=g.stickers[s].face for i in core_indices for p in orbits[i] for s in g.pieces[p]):
         raise ValueError('Master Brilic shallow core replay failed')
     future = {s for orbit in targets.values() for p in orbit for s in g.pieces[p]}
+    if prepare:
+        from solver.high_minx_reduction import native_beam
+        from solver.polyhedral_optimize import _atoms
+        from solver.polyhedral_reduction import _core_preserving_exchanges
+
+        guarded = tuple(s for s in range(len(g.stickers)) if s not in future)
+        exchanges = _core_preserving_exchanges(work, _atoms(work), guarded, cancel)
+        positions = [p for orbit in targets.values() for p in orbit]
+        solution.extend(native_beam(work, positions, cancel, width=16, max_depth=7,
+                                    allowed_words=exchanges))
     for stage,(index,primitive,base,alternates) in enumerate(plan):
         orbit = targets[index]
         if cancel and cancel():raise InterruptedError()
@@ -141,6 +164,8 @@ def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress):
                               cycle_roots=roots)
         word=orbit_word(transports,orbit,destination,primitive,solution,
                         alternatives=len(g.pieces[orbit[0]])==1,search_budget=.15)
+        if prepare:
+            word = costed_cycle_word(transports, orbit, destination, primitive, word, solution, budget=.14)
         word=color_orbit_word(work,transports,orbit,primitive,word,solution,protected=protected)
         for move in word:work.apply_move(move)
         solution.extend(word)

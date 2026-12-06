@@ -86,7 +86,14 @@ def solve_circle_group(cube,cancel=None,progress=None,*,seconds=None):
     if factors is None:raise ValueError('circle.state_unreachable')
     word=list(prefix)
     for entry in factors:word.extend(Move(a,l,-n%4) for a,l,n in reversed(entry['word']))
-    if progress:progress(1,1)
+    result = finish_word(cube, word, cancel)
+    if progress:
+        progress(1, 1)
+    return result
+
+
+def finish_word(cube, word, cancel):
+    """Replay and erase loops using paint and, for Circle 2, the core position."""
     from solver.polyhedral import simplify
     replay=cube.entered();short=[]
     def key(state):return bytes(state.colors),getattr(state,'anchor',None)

@@ -113,6 +113,19 @@ def solve(cube,cancel=None,progress=None):
         orbit=tuple(range(8,80));slots=tuple(range(24,96))
         destination=list(work.colors[24:])
         if parity(destination):apply((Move(6,0,1),));destination=list(work.colors[24:])
+        from solver.solution_loops import _replay_solved, shorten_polyhedral_word
+        from solver.time_machine_finish import finish_time_machine
+
+        try:
+            candidate = finish_time_machine(work, tuple(path), cancel)
+        except ValueError:
+            pass
+        else:
+            if _replay_solved(cube, candidate, cancel):
+                candidate = shorten_polyhedral_word(cube, candidate, cancel)
+                if progress:
+                    progress(1, 1)
+                return candidate
     word,base=primitive(work);transports=Transports(work,orbit,base,cancel,both_directions=True)
     cycles=three_cycles(destination)
     for i,cycle in enumerate(cycles):

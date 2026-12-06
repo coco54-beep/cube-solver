@@ -2,6 +2,7 @@
 from functools import lru_cache
 import json
 from pathlib import Path
+from time import monotonic
 import zlib
 
 from cube.mastermorphix import IDENTITY
@@ -54,4 +55,24 @@ def solve_fisher_skewb(cube,cancel=None,progress=None):
         if cancel and cancel(): raise InterruptedError()
         replay.apply_move(move)
     if not replay.is_solved(): raise ValueError('Fisher Skewb solution replay failed')
+    if len(solution) > 16:
+        # Solving corners and visible centre twists together can avoid the
+        # long orientation correction left by an ordinary colour-only solve.
+        from solver.mirror_skewb import _solve_complete
+
+        end = monotonic() + 2.5
+
+        def stop():
+            if cancel and cancel():
+                return True
+            if monotonic() >= end:
+                raise TimeoutError()
+            return False
+
+        try:
+            shorter = _solve_complete(cube, stop, finish_depth=4)
+        except (TimeoutError, ValueError, KeyError, IndexError):
+            return solution
+        if len(shorter) < len(solution):
+            return shorter
     return solution

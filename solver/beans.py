@@ -4,7 +4,7 @@ from heapq import nsmallest
 
 import numpy as np
 
-from cube.dial_beans import KINDS,LOOP
+from cube.dial_beans import KINDS,LOOP,petals
 from cube.polyhedral import PolyhedralPuzzle,Move
 from solver.polyhedral import simplify
 from solver.polyhedral_reduction import Transports,joined_length
@@ -75,15 +75,93 @@ def nearest_target(colors,count):
     return [c for c in best[(1<<count)-1][1] for _ in range(LOOP)]
 
 
+@lru_cache(maxsize=2)
+def _macros(kind):
+    """Find small-support exchanges directly from this spinner's legal turns."""
+    moves, back = actions(kind)
+    forward = np.argsort(back, axis=1)
+    identity = np.arange(back.shape[1])
+    order = PolyhedralPuzzle(kind, KINDS[kind]).geometry.spec.turn_order
+    rings = [i for i, m in enumerate(moves) if m.axis < 2 * petals(kind)]
+    rotors = [i for i, m in enumerate(moves) if m.axis >= 3 * petals(kind)]
+    wings = [i for i, m in enumerate(moves) if 2 * petals(kind) <= m.axis < 3 * petals(kind)]
+    inverses = tuple(m.inverse(order) for m in moves)
+    bank = {tuple(effect): (move,) for effect, move in zip(forward, moves)}
+
+    def add(effect, word):
+        key = tuple(effect.tolist())
+        word = simplify(word, order)
+        if key not in bank or len(word) < len(bank[key]):
+            bank[key] = word
+
+    def collect(left, right, undo, make_word):
+        effects = np.take_along_axis(undo, back[left][right[:, forward[left]]], axis=1)
+        support = np.count_nonzero(effects != identity, axis=1)
+        for index in np.flatnonzero((support >= 3) & (support <= 12)):
+            word = make_word(index)
+            add(effects[index], (moves[left],) + word + (inverses[left],) + tuple(
+                move.inverse(order) for move in reversed(word)))
+
+    for left in range(len(moves)):
+        collect(left, forward, back, lambda i: (moves[i],))
+    for rotor in rotors:
+        shifted = np.take_along_axis(back[rings], forward[rotor][forward[rings]], axis=1)
+        undo = np.argsort(shifted, axis=1)
+        for wing in wings:
+            collect(wing, shifted, undo,
+                    lambda i: (moves[rings[i]], moves[rotor], inverses[rings[i]]))
+    macros, roots = [], {}
+    for effect, word in bank.items():
+        action = np.asarray(effect, dtype=np.intp)
+        slots = np.flatnonzero(action != identity)
+        macros.append((np.argsort(action), word))
+        if len(slots) == 3:
+            a = int(slots[0])
+            b = int(action[a])
+            c = int(action[b])
+            if action[c] == a and len(word) == 8:
+                roots[a, b, c] = word
+    return (np.asarray([action for action, _ in macros], dtype=np.intp),
+            tuple(word for _, word in macros), tuple(roots.items()))
+
+
 def transports_for(cube,check,cancel):
     from solver.dial_beans import primitive
     word,base=primitive(cube)
-    transport=Transports(cube,tuple(range(len(cube.colors))),base,cancel,both_directions=True)
+    _, _, roots = _macros(cube.puzzle_kind)
+    transport=Transports(cube,tuple(range(len(cube.colors))),base,cancel,both_directions=True,
+                         primitive=word,cycle_roots=roots)
     depths=np.full(len(transport.parents),255,dtype=np.uint8)
     depths[transport._frontier]=0;level=0
     while transport._expand():
         check();level+=1;depths[transport._frontier]=level
     return word,transport,depths
+
+
+def prepare_exchanges(cube, prefix, check):
+    work = cube.entered()
+    actions, words, _ = _macros(work.puzzle_kind)
+    order = work.geometry.spec.turn_order
+    target = np.asarray(nearest_target(work.colors, KINDS[work.puzzle_kind]))
+    cost = np.asarray(tuple(map(len, words)))
+    path = prefix
+    for _ in range(14):
+        check()
+        state = np.asarray(work.colors)
+        fixed = np.count_nonzero(state == target)
+        gain = np.count_nonzero(state[actions] == target, axis=1) - fixed
+        options = np.flatnonzero((gain > 0) & (cost <= 3 * gain))
+        if not len(options):
+            break
+        ranked = options[np.lexsort((-gain[options], cost[options] / gain[options]))[:24]]
+        best = min(ranked, key=lambda i: (
+            (joined_length(path, words[i], order) - len(path)) / gain[i], -gain[i]))
+        for move in words[best]:
+            work.apply_move(move)
+        path = simplify(path + words[best], order)
+        if work.is_solved():
+            break
+    return work, path
 
 
 def finish_colors(cube,prefix,word,transport,depths,check,progress):
@@ -130,6 +208,8 @@ def finish_colors(cube,prefix,word,transport,depths,check,progress):
 
 
 def solve_beans(cube,cancel=None,progress=None):
+    from solver.solution_loops import _state_bridges
+
     def check():
         if cancel and cancel():raise InterruptedError()
     def verified(result):
@@ -149,5 +229,10 @@ def solve_beans(cube,cancel=None,progress=None):
         if work.is_solved():return verified(prefix)
     word,transport,depths=transports_for(cube,check,cancel)
     plans=[finish_colors(cube,(),word,transport,depths,check,None)]
-    if prefix:plans.append(finish_colors(work,prefix,word,transport,depths,check,progress))
-    return verified(min(plans,key=len))
+    if prefix:plans.append(finish_colors(work,prefix,word,transport,depths,check,None))
+    for start, path in ((cube, ()), (work, prefix)) if prefix else ((cube, ()),):
+        prepared, lead = prepare_exchanges(start,path,check)
+        if lead != path:
+            plans.append(finish_colors(prepared,lead,word,transport,depths,check,None))
+    best = min(plans,key=len)
+    return verified(_state_bridges(cube,best,cancel,budget=.15,two_turns=True))

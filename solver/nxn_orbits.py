@@ -29,7 +29,7 @@ def move_point(p, atom):
     return p
 
 
-def expand(seq, n, *, inner_turns=False):
+def expand(seq, n, *, inner_turns=False, physical_middle=False):
     values = coord_values(n)
     result = []
     for face, coordinate, count in seq:
@@ -38,6 +38,11 @@ def expand(seq, n, *, inner_turns=False):
             from cube.ghost import band_token
             angle = {1: -90 * sign, 2: 180, 3: 90 * sign}[count]
             result.append(band_token(axis, (coordinate,), angle))
+            continue
+        if physical_middle and coordinate == 0:
+            from cube.notation import suffix_for_count
+
+            result.append('MES'[axis] + suffix_for_count((sign * count) % 4))
             continue
         ordered = sorted(values, reverse=sign > 0)
         k = ordered.index(coordinate) + 1

@@ -1,8 +1,7 @@
-"""Replay-verified Circle solutions from a history or an entered colour state."""
+"""Replay-verified Circle solutions from entered colours."""
 from collections import Counter
 from functools import lru_cache
 from cube.polyhedral import Move
-from solver.polyhedral import inverse_word,simplify
 
 
 def validate_circle(cube):
@@ -23,22 +22,8 @@ def solve_circle(cube,cancel=None,progress=None):
     validate_circle(cube)
     if cancel and cancel():raise InterruptedError()
     if cube.is_solved():return ()
-    def verified(word):
-        replay=cube.entered()
-        for move in word:
-            if cancel and cancel():raise InterruptedError()
-            replay.apply_move(move)
-        return replay.is_solved()
-    # Keep the witness only after matching all entered colours. Painting
-    # or restoring unrelated state can never yield a false successful answer.
-    history=getattr(cube,'circle_history',None)
-    if history is not None:
-        result=simplify(inverse_word(history,4),4)
-        if verified(result):
-            if progress:progress(1,1)
-            return result
-    from solver.circle2_group import solve_circle_group
-    try:return solve_circle_group(cube,cancel,progress)
+    from solver.circle_short import solve_short_group
+    try:return solve_short_group(cube,cancel,progress)
     except ValueError as error:
         from solver.messages import tr
         key=str(error)

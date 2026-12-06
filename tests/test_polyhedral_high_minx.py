@@ -33,6 +33,33 @@ def test_odd_high_minx_solves(n, seed):
     assert _solved(cube, solution)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize('n,limit', [
+    (6, 1600), (8, 2900), (9, 3400), (10, 4700),
+    (11, 4720), (12, 6100), (13, 6770),
+])
+def test_certified_cycle_formulas_shorten_deep_entered_minxes(n, limit):
+    from cube.polyhedral_scramble import scramble as randomize, scramble_length
+    from solver.polyhedral import inverse_word
+
+    cube = PolyhedralPuzzle.solved('megaminx', n)
+    randomize(cube, scramble_length(cube), 20261203)
+    entered = cube.entered()
+    colors = tuple(entered.colors)
+    assert not entered.scramble_history
+
+    solution = solve_polyhedral(entered)
+    assert 0 < len(solution) < limit
+    assert tuple(entered.colors) == colors
+    replay = entered.entered()
+    for move in solution:
+        replay.apply_move(move)
+    assert replay.is_solved()
+    for move in inverse_word(solution, entered.geometry.spec.turn_order):
+        replay.apply_move(move)
+    assert tuple(replay.colors) == colors
+
+
 @pytest.mark.parametrize('n', [4,5,13])
 @pytest.mark.parametrize('missing', [True,False])
 def test_high_minx_invalid_centres_rejected_before_core_solve(n,missing,monkeypatch):

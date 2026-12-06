@@ -89,19 +89,6 @@ def _restore_shape(cube,cancel,progress):
     for move in prefix:
         if cancel and cancel():raise InterruptedError()
         work.apply_move(move)
-    # 3x4x4 uses the same state-based shape search for both entry paths.
-    # Other Mixup models may use the recorded path to reach reduction.
-    if (cube.puzzle_kind != 'mixup_plus_344' and not saved and cube.history
-            and cube.frames == cube._history_snapshot):
-        inverse_prefix=[]
-        try:
-            for move in reversed(cube.history):
-                if cancel and cancel():raise InterruptedError()
-                inverse=move.inverse(8);work.apply_move(inverse);inverse_prefix.append(inverse)
-                virtual=ready(work)
-                if virtual is not None:return tuple(inverse_prefix),work,virtual,None
-        except ValueError:pass
-        work=cube.clone()
     from solver.mixup_reduction import (greedy_geometry,restore_layout,
         restore_composite_layout,restore_plus_layout,ReductionLimit,geometry)
     from solver.mixup_group import load_group,compact
@@ -177,16 +164,17 @@ def _restore_shape(cube,cancel,progress):
                     except ValueError:
                         if cube.puzzle_kind != 'mixup_plus_344':
                             raise
-                        from solver.mixup_344_layout import recover_flat_layout
+                        from solver.mixup_344_layout import restore_compatible_layout
 
-                        layout,work,_=recover_flat_layout(work,cancel)
+                        prefix,work=restore_compatible_layout(cube,prefix,work,cancel)
+                        layout=()
                 else:layout,work,_=restore_layout(work,cancel,seconds=60.)
             prefix=prefix+layout
             stage(resume_key,('pairing',0.,*prefix))
             virtual=ready(work)
             if virtual is not None:return compact(prefix),work,virtual,None
-        if cube.puzzle_kind=='mixup_plus_344':
-            paired,work,virtual,tail=_solve_344_pairing(work,cancel,progress)
+        if MIXUP_MODELS[cube.puzzle_kind][0] != (4,4,4):
+            paired,work,virtual,tail=_solve_pairing(work,cancel,progress)
             result = compact(prefix + paired), work, virtual, tail
             if alternate_shells:
                 return _compare_344_shells(cube, result, alternate_shells, cancel)
@@ -205,7 +193,17 @@ def _restore_shape(cube,cancel,progress):
 def translate_token(cube,token,order):
     from cube.mixup import MixupSliceMove
     from cube.notation import parse_move_full
-    from cube.coordinates import FACE_AXIS_SIGN
+    from cube.coordinates import FACE_AXIS_SIGN, coord_values
+    if order == 4 and token.startswith('@B'):
+        from cube.ghost import custom_move
+
+        _, (axis, coordinates), angle = custom_move(token)
+        values = coord_values(order)
+        indices = tuple(sorted(values.index(coord) for coord in coordinates))
+        amount = int(angle / 45) % 8
+        if len(indices) > 1:
+            return (MixupSliceMove(axis, indices[0], amount, indices),)
+        return (Move(axis, indices[0], amount),)
     label,width,count=parse_move_full(token)
     if label in ('x','y','z'):axis='xyz'.index(label);sign=1;indices=range(len(cube.geometry.layers[axis]))
     else:
@@ -252,34 +250,48 @@ def solve_projected(cube,virtual,cancel=None,progress=None):
     Shared by fast reduction and complete recovery. Keeping this separate lets
     recovery stop at a valid 3x3/4x4 handoff instead of searching every colour.
     """
-    work=cube.clone()
     n=virtual.n
     if cancel and cancel():raise InterruptedError()
     if progress:progress({'label':'mixup.core4' if n==4 else 'mixup.core3'})
+
+    def finish(result):
+        if cancel and cancel():
+            raise InterruptedError()
+        if not result.success:
+            raise ValueError(result.message)
+        work = cube.clone()
+        tail = []
+        for text in result.moves:
+            for token in text.split():
+                if cancel and cancel():
+                    raise InterruptedError()
+                for move in translate_token(work, token, n):
+                    work.apply_move(move)
+                    tail.append(move)
+        # A valid projection still needs its visible centre seams in place.
+        tail.extend(align_centres(work, cancel))
+        if not work.is_solved():
+            raise ValueError('mixup.replay_failed')
+        return tuple(tail)
+
     if n==3:
         from cube.conversion import cubies_to_facelets
         from solver.solver3 import solve_3x3
-        result=solve_3x3(cubies_to_facelets(virtual.cubies,3))
-    else:
-        from solver.solver4 import solve_4x4
-        class Cancel:
-            def is_set(self):return bool(cancel and cancel())
-        result=solve_4x4(virtual,cancel_event=Cancel(),progress_callback=progress)
-    if not result.success:raise ValueError(result.message)
-    tail=[]
-    for text in result.moves:
-        for token in text.split():
-            if cancel and cancel():raise InterruptedError()
-            for move in translate_token(work,token,n):work.apply_move(move);tail.append(move)
-    # The ordinary projection is only a bridge: the real Mixup must finish
-    # with every coloured panel AND its shape restored.
-    finish=align_centres(work,cancel)
-    tail.extend(finish)
-    if not work.is_solved():raise ValueError('mixup.replay_failed')
-    return tuple(tail)
+        return finish(solve_3x3(cubies_to_facelets(virtual.cubies,3)))
+
+    from solver.solver4 import solve_4x4
+
+    class Cancel:
+        def is_set(self):
+            return bool(cancel and cancel())
+
+    try:
+        return finish(solve_4x4(virtual, cancel_event=Cancel(), progress_callback=progress, inner_turns=True))
+    except ValueError:
+        return finish(solve_4x4(virtual, cancel_event=Cancel(), progress_callback=progress))
 
 
-def _solve_344_pairing(cube,cancel=None,progress=None):
+def _solve_pairing(cube,cancel=None,progress=None):
     """Compare legal pairing plans through the end of the 3x3 solve."""
     from cube.mixup import MixupSliceMove
     from solver.mixup_344_pairing import pairing_plans
@@ -309,24 +321,30 @@ def _solve_344_pairing(cube,cancel=None,progress=None):
             best_steps = len(combined)
             best = (prefix, reduced, projection, finish)
 
-    for prefix in pairing_plans(cube, cancel):
-        if len(prefix) > best_steps:
-            continue
-        reduced = cube.clone()
-        try:
-            for move in prefix:
-                if cancel and cancel():
-                    raise InterruptedError()
-                reduced.apply_move(move)
-            consider(prefix, reduced, project_cube(reduced))
-        except ValueError:
-            continue
+    plus_344 = cube.puzzle_kind == 'mixup_plus_344'
+    def search_plans(source, setup, seconds):
+        for word in pairing_plans(source, cancel, seconds=seconds):
+            if len(setup) + len(word) > best_steps:
+                continue
+            reduced = source.clone()
+            try:
+                for move in word:
+                    if cancel and cancel():
+                        raise InterruptedError()
+                    reduced.apply_move(move)
+                consider(compact(setup + word), reduced, project_cube(reduced))
+            except ValueError:
+                continue
 
-    # A whole half-turn leaves the rectangular seams in the same places.
-    # It changes which strips are handled first by the pairing table.
-    rotations = tuple(MixupSliceMove(axis, 0, 4, tuple(range(len(group.model.cuts[axis]) + 1)))
-                      for axis in (0, 1))
-    alternatives = ((None, 0), (None, 8), (rotations[0], None), (rotations[1], None))
+    if cube.puzzle_kind != 'mixup_333':
+        search_plans(cube, (), 2. if plus_344 else None)
+
+    alternatives = [(None, 0), (None, 8 if plus_344 else 1)]
+    if plus_344:
+        # A whole half-turn changes the pairing order and keeps the seam layout.
+        rotations = (MixupSliceMove(axis, 0, 4, tuple(range(len(group.model.cuts[axis]) + 1)))
+                     for axis in (0, 1))
+        alternatives.extend((move, None) for move in rotations)
     for rotation, weight in alternatives:
         if cancel and cancel():
             raise InterruptedError()
@@ -339,6 +357,17 @@ def _solve_344_pairing(cube,cancel=None,progress=None):
             consider(compact(setup + path), reduced, projection)
         except ValueError:
             continue
+    if plus_344 and best_steps > 250:
+        # On 3×4×4 these proper whole turns preserve the unsplit axis and give
+        # the pairing search a different order for fixing the same strips.
+        for axis, amount in ((0, 6), (1, 4)):
+            layers = tuple(range(len(group.model.cuts[axis]) + 1))
+            setup = (MixupSliceMove(axis, 0, amount, layers),)
+            try:
+                source = cube.clone().apply_moves(setup)
+            except ValueError:
+                continue
+            search_plans(source, setup, .4)
     if best is None:
         raise failure
     return best
@@ -450,26 +479,33 @@ def solve_mixup(cube,cancel=None,progress=None):
     from solver.mixup_group import erase_coloured_loops
     shorter=erase_coloured_loops(cube,prefix,cancel)
     if len(shorter)<len(prefix):
-        work=cube.clone()
-        for move in shorter:
-            if cancel and cancel():raise InterruptedError()
-            work.apply_move(move)
-        virtual=project_cube(work);prefix=shorter;tail=None
+        reduced=cube.clone()
+        try:
+            for move in shorter:
+                if cancel and cancel():raise InterruptedError()
+                reduced.apply_move(move)
+            projection=project_cube(reduced)
+        except ValueError:pass
+        else:
+            if reduced.frames!=work.frames:tail=None
+            prefix,work,virtual=shorter,reduced,projection
     n=virtual.n
     if tail is None:tail=solve_projected(work,virtual,cancel,progress)
     from solver.mixup_group import compact, shorten_shape_word
-    moves=compact(tuple(prefix)+tuple(tail))
+    prefix,tail=compact(prefix),compact(tail)
+    moves=prefix+tail
     short_prefix=shorten_shape_word(cube,prefix,cancel,seconds=1.)
     short_tail=shorten_shape_word(work,tail,cancel)
+    from solver.mixup_shortcuts import pack_parallel_turns, shorten_stages
+    short_prefix,short_tail=pack_parallel_turns(cube,(short_prefix,short_tail),cancel)
     candidate=short_prefix+short_tail
     if len(candidate)<len(moves) and _replay_solves(cube,candidate,cancel):
         moves,prefix,tail=candidate,short_prefix,short_tail
     elif not _replay_solves(cube,moves,cancel):
         raise ValueError('mixup.replay_failed')
-    if cube.puzzle_kind == 'mixup_plus_344':
-        from solver.mixup_shortcuts import shorten_stages
-
-        short_prefix, short_tail = shorten_stages(cube, (prefix, tail), cancel)
+    if cube.puzzle_kind == 'mixup_plus_344' or len(moves) >= 160:
+        seconds = 2. if cube.puzzle_kind == 'mixup_plus_344' else .7
+        short_prefix, short_tail = shorten_stages(cube, (prefix, tail), cancel, seconds=seconds)
         candidate = short_prefix + short_tail
         if len(candidate) < len(moves) and _replay_solves(cube, candidate, cancel):
             moves, prefix, tail = candidate, short_prefix, short_tail

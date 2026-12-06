@@ -4,11 +4,10 @@ All state reconstruction uses physical piece frames and colours. A returned
 word is accepted only after legal replay on the original entered model.
 """
 from collections import defaultdict, deque
-from itertools import product
 
 from cube.cuboid import CuboidCube, FACES, IDENTITY, layout, transform, multiply, turn_frame
 from cube.polyhedral import CUBE, Move
-from solver.polyhedral import simplify, compose
+from solver.polyhedral import simplify
 
 
 def whole_core(cube, axis, amount):
@@ -195,9 +194,9 @@ def _extension_state(cube):
     return tuple(result)
 
 
-def solve_extended_cuboid(original, cancel=None, progress=None):
-    from solver.cuboid_static import normalize, phase_tables, mechanism
-    from solver.cuboid_extensions import expand
+def _solve_extended_route(original, cancel, progress, *, choose_wings=False, short_corners=False):
+    from solver.cuboid_static import normalize
+    from solver.cuboid_routes import oriented_words
     from cube.letter_cube import EXTENSIONS
     letter=original.puzzle_kind in EXTENSIONS
     if letter:
@@ -206,6 +205,11 @@ def solve_extended_cuboid(original, cancel=None, progress=None):
     else:
         cube = normalize(original, cancel).clone()
     cube.history = None
+    if choose_wings:
+        from solver.cuboid_aliases import select_wing_frames
+
+        cube.frames = select_wing_frames(cube, cancel)
+        cube._geometry_cache = None
     def check():
         if cancel and cancel():
             raise InterruptedError()
@@ -216,7 +220,14 @@ def solve_extended_cuboid(original, cancel=None, progress=None):
         word.extend(_align_centres(cube)); check()
         if not letter:_legal_three_core(cube)
         core = _core_cube(cube)
-        if core.n <= 3:
+        if short_corners:
+            from solver.solver2 import solve_2x2
+
+            class Cancel:
+                def is_set(self):
+                    return bool(cancel and cancel())
+            result = solve_2x2(core, cancel_event=Cancel(), time_limit=.35)
+        elif core.n <= 3:
             result = _solve_small_core(core)
         else:
             from solver.solver4 import solve_4x4
@@ -235,33 +246,53 @@ def solve_extended_cuboid(original, cancel=None, progress=None):
     check()
     if progress:
         progress(1, 2)
+    current = _extension_state(cube)
     if letter:
         from solver.letter_cube import solve_extensions
-        word.extend(solve_extensions(cube,cancel,progress))
-        replay=original.entered()
-        for move in word:check();replay.apply_move(move)
-        if not replay.is_solved():raise ValueError('cuboid.replay_failed')
-        return tuple(word)
-    current = _extension_state(cube)
-    g = mechanism(cube.puzzle_kind)[0].geometry
-    for table in phase_tables(cube.puzzle_kind):
-        check(); local = {p: i for i, p in enumerate(table.points)}
+        from solver.letter_extension_routes import extension_words
+
+        kind = cube.puzzle_kind
+        if all(i == p for i, p in enumerate(current)):
+            suffixes = ((),)
+        else:
+            fallback = solve_extensions(kind, current, cancel)
+            suffixes = (fallback, *extension_words(kind, current, cancel))
+    else:
+        suffixes = oriented_words(cube.puzzle_kind, current, cancel)
+    candidates = {}
+    for suffix in suffixes:
+        native = tuple(word) + suffix
+        candidates.setdefault(simplify(native, 4), None)
+        candidates.setdefault(native, None)
+    for route in sorted(candidates, key=len):
+        replay = original.entered()
+        for move in route:
+            check()
+            if not replay.can_apply(move):
+                break
+            replay.apply_move(move)
+        else:
+            if replay.is_solved():
+                return route
+    raise ValueError('cuboid.identity_unreachable')
+
+
+def solve_extended_cuboid(original, cancel=None, progress=None):
+    kind = original.puzzle_kind
+    if kind in ('cuboid_335', 'cuboid_446'):
         try:
-            projected = bytes(local[current[p]] for p in table.points)
-        except KeyError as error:
-            raise ValueError('cuboid.identity_unreachable') from error
-        actions = table.solve(projected)
-        if actions is None:
-            raise ValueError('cuboid.identity_unreachable')
-        for action in actions:
-            current = compose(current, g.permutation(action))
-        word.extend(expand(cube.puzzle_kind, actions))
-    # Do not reorder a shape-dependent outer turn past another band.
-    replay = original.entered()
-    for move in word:
-        check(); replay.apply_move(move)
-    if not replay.is_solved():
-        raise ValueError('cuboid.replay_failed')
+            word = _solve_extended_route(original, cancel, progress, choose_wings=True)
+        except (ValueError, KeyError):
+            word = _solve_extended_route(original, cancel, progress)
+    else:
+        word = _solve_extended_route(original, cancel, progress)
+        if kind == 'cuboid_224':
+            try:
+                other = _solve_extended_route(original, cancel, None, short_corners=True)
+            except ValueError:
+                pass
+            else:
+                word = min(word, other, key=len)
     if progress:
         progress(1, 1)
-    return tuple(word)
+    return word

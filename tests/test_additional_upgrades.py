@@ -27,6 +27,27 @@ def test_even_drum_centres_spin_with_their_own_outer_layers(n):
             assert geometry.permutation(move)[slot] == slot
 
 
+@pytest.mark.parametrize('n', (2, 4))
+def test_drum_short_entered_state_stays_short(n):
+    from cube.polyhedral_scramble import scramble
+    from solver.polyhedral import inverse_word, solve_polyhedral
+
+    source = PolyhedralPuzzle('war_drum', n)
+    scramble(source, 4, 20261204)
+    entered = source.entered()
+    assert not entered.scramble_history
+    original = tuple(entered.colors)
+    solution = solve_polyhedral(entered)
+    assert 0 < len(solution) <= 4
+    assert tuple(entered.colors) == original
+    for move in solution:
+        entered.apply_move(move)
+    assert entered.is_solved()
+    for move in inverse_word(solution, entered.geometry.spec.turn_order):
+        entered.apply_move(move)
+    assert tuple(entered.colors) == original
+
+
 @pytest.mark.parametrize('n',range(4,14))
 def test_offline_minx_plans_preserve_protected_stickers(n):
     cube=PolyhedralPuzzle('megaminx',n);g=cube.geometry

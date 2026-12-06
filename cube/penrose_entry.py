@@ -23,6 +23,29 @@ def visible_facelets(facelets):
     return {face: [[VISIBLE.get(c, c) for c in row] for row in grid] for face, grid in facelets.items()}
 
 
+@lru_cache(maxsize=1)
+def _solved_palettes():
+    normals = tuple(FACE_NORMALS[f] for f in FACES)
+    palettes = set()
+    for frame in ROTATIONS:
+        by_normal = {transform_frame(frame, normal): VISIBLE[DEFAULT_COLORS[face]]
+                     for face, normal in zip(FACES, normals)}
+        palettes.add(tuple(by_normal[normal] for normal in normals))
+    return frozenset(palettes)
+
+
+def visibly_solved(cube):
+    """Recognize restored physical colours and shells in any proper grip."""
+    from cube.conversion import cubies_to_facelets
+
+    data = visible_facelets(cubies_to_facelets(cube.cubies, cube.n))
+    palette = tuple(data[face][0][0] for face in FACES)
+    if palette not in _solved_palettes():
+        return False
+    return (all(c == color for face, color in zip(FACES, palette) for row in data[face] for c in row)
+            and rigid_state(cube))
+
+
 def solved(n, kind=None):
     from cube.cube2 import Cube2
     from cube.cube3 import Cube3

@@ -1,4 +1,4 @@
-"""Short pairing plans for a flattened Mixup Plus 3×4×4 shell."""
+"""Short pairing plans for flattened Mixup shells that reduce to 3×3."""
 
 from collections import defaultdict
 from dataclasses import dataclass
@@ -52,7 +52,7 @@ class PairingSearch:
         pairs = [(first, second, 4 if len(atoms) == 2 else 2)
                  for atoms in group.groups.values() for i, first in enumerate(atoms)
                  for second in atoms[i + 1:]]
-        self.left, self.right, self.weights = np.asarray(pairs, dtype=np.int16).T
+        self.left, self.right, self.weights = np.asarray(pairs, dtype=np.int16).reshape(-1, 3).T
         self.levels = []
         anchors = {}
         for base, orbit in zip(group.base, group.transversals):
@@ -143,19 +143,20 @@ class PairingSearch:
         return None
 
 
-@lru_cache(maxsize=1)
-def pairing_search():
-    return PairingSearch(load_group('mixup_plus_344'))
+@lru_cache(maxsize=2)
+def pairing_search(kind='mixup_plus_344'):
+    return PairingSearch(load_group(kind))
 
 
 def pairing_plans(cube, cancel=None, seconds=2.):
-    search = pairing_search()
-    element = search.group.element(cube.frames)
+    group = load_group(cube.puzzle_kind)
+    element = group.element(cube.frames)
     if element is None:
         return
+    search = pairing_search(cube.puzzle_kind)
     colours = np.empty(search.group.degree, dtype=np.uint8)
     colours[np.asarray(element)] = search.group.desired
-    deadline = monotonic() + seconds
+    deadline = monotonic() + seconds if seconds is not None else float('inf')
     seen = set()
     # Keep different trade-offs between turn cost and split groups. Flexible
     # runs may anchor a whole cell to any colour consistent with its cubie.

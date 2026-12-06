@@ -6,7 +6,7 @@ from tests.test_camouflage_six_view_entry import enter_visible_panels,visible_st
 from solver.cuboid import solve_cuboid
 
 
-@pytest.mark.parametrize('seed,length',[(20261023,24)]+[(i,40) for i in range(6)]+[(i,100) for i in range(12)])
+@pytest.mark.parametrize('seed,length',[(20261023,24),(101,140),(104,140)]+[(i,40) for i in range(6)]+[(i,100) for i in range(12)])
 def test_reentered_camouflage_scrambles_solve(seed,length):
     source=CuboidCube.solved('camouflage_3');scramble(source,length,seed)
     draft=enter_visible_panels(source);result=draft.match(seconds=10)

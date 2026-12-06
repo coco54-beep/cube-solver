@@ -3,3 +3,6 @@ p4_table.bin filter=lfs diff=lfs merge=lfs -text
 
 # Keep shell scripts as LF so buildozer/packaging scripts run under WSL/bash.
 *.sh text eol=lf
+
+solver/data/cuboid_*_phases.bin binary
+solver/data/*_cube_extension_cycles.bin binary

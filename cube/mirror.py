@@ -96,6 +96,10 @@ class MirrorCube(MastermorphixCube):
     def solved(cls,palette=('MIRROR',),n=3):
         return cls({p:make_piece(p,p,IDENTITY,n) for p in positions_for_order(n)},n=n)
 
+    @property
+    def supports_inner_bands(self):
+        return self.n >= 4
+
     def piece_faces(self,home):return piece_faces(home,self.n)
 
     def is_solved(self):

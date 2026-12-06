@@ -1,4 +1,4 @@
-"""Short joint orbit moves for the fifth-order football reduction."""
+"""Short joint orbit moves for football reduction."""
 
 import numpy as np
 
@@ -77,9 +77,10 @@ def _build(cube, cancel):
 def prepare(cube, protected, target, cancel=None):
     """Find short moves that preserve the colours of every completed orbit."""
     global _catalogue
-    if _catalogue is None or _catalogue[0] is not cube.geometry:
-        _catalogue = cube.geometry, _build(cube, cancel)
-    words, sources, destinations, orbit_bits, masks, colour_masks, movable, goal = _catalogue[1]
+    catalogue = _catalogue
+    if catalogue is None or catalogue[0] is not cube.geometry:
+        catalogue = _catalogue = cube.geometry, _build(cube, cancel)
+    words, sources, destinations, orbit_bits, masks, colour_masks, movable, goal = catalogue[1]
     indices = np.flatnonzero(((colour_masks & protected) == 0) & ((masks & target) != 0))
     if not len(indices):
         return ()

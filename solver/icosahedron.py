@@ -16,6 +16,9 @@ from solver.lattice_data import geometry_key
 from solver.nxn_orbits import three_cycles
 
 
+_CORNER_ROUTE_TARGETS = {3: 735, 4: 1040, 5: 1750}
+
+
 def core_points(cube):
     g=cube.geometry
     return tuple(s for orbit in piece_orbits(cube.puzzle_kind,cube.n)
@@ -209,7 +212,60 @@ def _edge_generators(order):
     return generators
 
 
-def _sparse_edge_orientation(target,order,limit=900):
+def _extended_edge_choice(goal, table, masks, lengths, decode, stride, cancel):
+    """Clear difficult flip patterns in at most six generator words."""
+    def closest(target, count):
+        return sorted(range(len(masks)),
+                      key=lambda i: ((target ^ masks[i]).bit_count(), lengths[i]))[:count]
+
+    prefixes = {}
+    for first in closest(goal, 12):
+        rest = goal ^ masks[first]
+        prefixes[(first,)] = rest
+        for second in closest(rest, 5):
+            if first != second:
+                prefixes[tuple(sorted((first, second)))] = rest ^ masks[second]
+
+    best = None
+    for prefix, remainder in prefixes.items():
+        if cancel and cancel():
+            raise InterruptedError()
+        cost = sum(lengths[i] for i in prefix)
+        for extra in (None, *closest(remainder, 28)):
+            residual = remainder if extra is None else remainder ^ masks[extra]
+            indices = prefix if extra is None else prefix + (extra,)
+            remaining = table.get(residual)
+            if residual and remaining is None:
+                continue
+            total = cost + (0 if extra is None else lengths[extra])
+            if residual:
+                total += remaining // stride
+                indices += decode(remaining)
+            if best is None or total < best[0]:
+                best = total, indices
+
+    if best is None:
+        # Try the most promising residuals against the complete four-part table.
+        ranked = sorted(prefixes.items(), key=lambda pair: (pair[1].bit_count(), len(pair[0])))
+        for prefix, residual in ranked[:6]:
+            cost = sum(lengths[i] for i in prefix)
+            for index, (key, record) in enumerate(table.items()):
+                if index % 2048 == 0 and cancel and cancel():
+                    raise InterruptedError()
+                other = table.get(residual ^ key)
+                if other is not None:
+                    total = cost + record // stride + other // stride
+                    indices = prefix + decode(record) + decode(other)
+                    if best is None or total < best[0]:
+                        best = total, indices
+            if best is not None:
+                break
+    if best is None:
+        return None
+    return tuple(i for i in dict.fromkeys(best[1]) if best[1].count(i) % 2)
+
+
+def _sparse_edge_orientation(target,order,limit=900,*,extended=False,cancel=None):
     """Express a mod-2 target as a few conjugate words using a meet in middle.
 
     Pairs of generator words are tabulated, so any target that is a sum of up
@@ -280,6 +336,8 @@ def _sparse_edge_orientation(target,order,limit=900):
         if best is None or total<best:
             best=total
             choice=combination+other_combination
+    if choice is None and extended:
+        choice = _extended_edge_choice(goal, table, vecs, lengths, decode, stride, cancel)
     if choice is None:
         return None
     return [words[i] for i in choice]
@@ -340,33 +398,47 @@ def _sparse_twist_orientation(target,order,limit=150):
     lengths=[len(word) for _,word in items]
     words=[word for _,word in items]
     size=len(vecs)
+    # Each twist coordinate fits in a nibble. Sums are at most eight, so
+    # adding three uses the high bit to mark precisely the lanes above four.
+    lanes = ((1 << (4 * len(target))) - 1) // 15
+    bias, high = 3 * lanes, 8 * lanes
+
+    def pack(vector):
+        return sum(int(twist) << (4 * i) for i, twist in enumerate(vector))
+
+    def reduce_lanes(value):
+        return value - 5 * (((value + bias) & high) >> 3)
+
+    scaled_vectors = [tuple(pack((coefficient * x) % 5 for x in vector)
+                            for coefficient in range(1, 5)) for vector in vecs]
+    costs = [(length, 2 * length, 2 * length, length) for length in lengths]
     table={}
     for i in range(size):
-        for coefficient in range(1,5):
-            key=tuple((coefficient*x)%5 for x in vecs[i])
-            cost=min(coefficient,5-coefficient)*lengths[i]
+        for coefficient, (key, cost) in enumerate(zip(scaled_vectors[i], costs[i]), 1):
             current=table.get(key)
             if current is None or cost<current[0]:
                 table[key]=(cost,((i,coefficient),))
     for i in range(size):
         for j in range(i+1,size):
-            for ci in range(1,5):
-                scaled=tuple((ci*x)%5 for x in vecs[i])
-                base=min(ci,5-ci)*lengths[i]
-                for cj in range(1,5):
-                    key=tuple((x+cj*y)%5 for x,y in zip(scaled,vecs[j]))
-                    cost=base+min(cj,5-cj)*lengths[j]
+            for ci, (a, base) in enumerate(zip(scaled_vectors[i], costs[i]), 1):
+                for cj, (b, extra) in enumerate(zip(scaled_vectors[j], costs[j]), 1):
+                    key = reduce_lanes(a + b)
+                    cost = base + extra
                     current=table.get(key)
                     if current is None or cost<current[0]:
                         table[key]=(cost,((i,ci),(j,cj)))
     def query(remainder):
         best=None
         choice=None
-        hit=table.get(remainder)
+        packed = pack(remainder)
+        hit=table.get(packed)
         if hit is not None:
             best,choice=hit
+        # Add five per coordinate before subtracting to avoid a borrow
+        # between adjacent lanes.
+        offset = packed + 5 * lanes
         for key,(cost,combination) in table.items():
-            need=tuple((a-b)%5 for a,b in zip(remainder,key))
+            need = reduce_lanes(offset - key)
             other=table.get(need)
             if other is None:
                 continue
@@ -506,24 +578,28 @@ def _icosamate_chain():
     return chains
 
 
-def _solve_icosamate(cube, cancel):
-    from solver.polyhedral import inverse
+@lru_cache(maxsize=1)
+def _icosamate_frames():
     from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
-    from solver.solution_loops import _replay_solved
 
-    state = identify(cube)
+    geometry = PolyhedralPuzzle('icosahedron', 2).geometry
+    axes = tuple(range(len(geometry.spec.axes)))
+    identity = tuple(range(len(geometry.stickers)))
+    certified = {mapping for mapping, _ in _turn_rotations('icosahedron', 2)}
+    rotations = tuple((mapping, tuple(slots.tolist())) for mapping, _, slots in
+                      _slot_rotations('icosahedron', 2) if mapping in certified)
+    return ((axes, identity),) + rotations
+
+
+def _sift_icosamate(state, chains, cancel, *, required=None):
+    from solver.polyhedral import inverse
+
     identity = tuple(range(len(state)))
     if state == identity:
         return ()
-    axes = tuple(range(len(cube.geometry.spec.axes)))
-    frames = [(axes, identity)]
-    certified = {mapping for mapping, _ in _turn_rotations('icosahedron', 2)}
-    frames.extend((mapping, tuple(slots.tolist())) for mapping, _, slots in
-                  _slot_rotations('icosahedron', 2) if mapping in certified)
-    chains = _icosamate_chain()
     solved = bytes(identity)
     best = None
-    for mapping, slots in frames:
+    for mapping, slots in _icosamate_frames():
         if cancel and cancel():
             raise InterruptedError()
         back = inverse(mapping)
@@ -541,16 +617,71 @@ def _solve_icosamate(cube, cancel):
                     action, undo = entry
                     current = current.translate(action)
                     word.extend(undo)
-                if current != solved:
+                complete = (current == solved if required is None
+                            else all(current[s] == s for s in required))
+                if not complete:
                     raise ValueError('Unreachable Icosamate orientation')
                 candidate = simplify(word, 5)
                 if best is None or len(candidate) < len(best):
                     if backwards:
                         candidate = inverse_word(candidate, 5)
                     best = tuple(Move(back[m.axis], m.layer, m.amount) for m in candidate)
+    return best
+
+
+def _solve_icosamate(cube, cancel):
+    from solver.solution_loops import _replay_solved
+
+    best = _sift_icosamate(identify(cube), _icosamate_chain(), cancel)
     if not _replay_solved(cube, best, cancel):
         raise ValueError('Icosamate solution replay failed')
     return best
+
+
+@lru_cache(maxsize=3)
+def _corner_projection(order):
+    """Match oriented corners and certify the shallow layer on every axis."""
+    reference = PolyhedralPuzzle('icosahedron', 2)
+    target = PolyhedralPuzzle('icosahedron', order)
+
+    def corner_signature(geometry, slot):
+        sticker = geometry.stickers[slot]
+        return sticker.face, tuple(sorted(geometry.stickers[s].face for s in geometry.pieces[sticker.piece]))
+
+    def corner_slots(cube):
+        return tuple(s for p in piece_orbits(cube.puzzle_kind, cube.n)[0]
+                     for s in cube.geometry.pieces[p])
+
+    by_corner = {corner_signature(target.geometry, s): s for s in corner_slots(target)}
+    low_slots = corner_slots(reference)
+    mapping = {s: by_corner[corner_signature(reference.geometry, s)] for s in low_slots}
+    for move in reference.moves():
+        low = reference.geometry.permutation(move)
+        high = target.geometry.permutation(move)
+        if any(high[j] != mapping[low[i]] for i, j in mapping.items()):
+            raise ValueError('Icosamate corner projection does not match the layer action')
+    rows = [(pivot, row) for pivot, row in _icosamate_chain()[0] if pivot in mapping]
+    return len(reference.colors), mapping, (rows,)
+
+
+def _projected_corner_word(cube, cancel):
+    size, mapping, chains = _corner_projection(cube.n)
+    back = {j: i for i, j in mapping.items()}
+    labelled = identify(cube, only=(0,))
+    state = list(range(size))
+    for i, j in mapping.items():
+        state[i] = back[labelled[j]]
+    return _sift_icosamate(tuple(state), chains, cancel, required=mapping)
+
+
+def _prepare_native_turns(cube, cancel, width, depth):
+    from solver.high_minx_reduction import native_beam
+    from solver.polyhedral_optimize import _atoms
+
+    work = cube.entered()
+    positions = [p for orbit in piece_orbits(cube.puzzle_kind, cube.n) if len(orbit) > 1 for p in orbit]
+    word = native_beam(work, positions, cancel, width=width, max_depth=depth, allowed_moves=_atoms(work))
+    return work, tuple(word)
 
 
 def solve_icosahedron(cube, cancel=None, progress=None, *, refine=None):
@@ -561,6 +692,19 @@ def solve_icosahedron(cube, cancel=None, progress=None, *, refine=None):
         word = _solve_icosamate(cube, cancel)
         if refine is not None:
             word = refine(word)
+        if len(word) >= 100:
+            prepared, prefix = _prepare_native_turns(cube, cancel, 18, 14)
+            if prefix:
+                from solver.solution_loops import _replay_solved
+
+                try:
+                    candidate = simplify(prefix + _solve_icosamate(prepared, cancel), 5)
+                except ValueError:
+                    candidate = None
+                if candidate is not None:
+                    candidate = refine(candidate) if refine else candidate
+                    if len(candidate) < len(word) and _replay_solved(cube, candidate, cancel):
+                        word = candidate
         if progress:
             progress(1, 1)
         return word
@@ -581,6 +725,21 @@ def solve_icosahedron(cube, cancel=None, progress=None, *, refine=None):
 
     if progress:
         progress(-1, 0)
+    try:
+        prefix = _projected_corner_word(cube, cancel)
+        if prefix:
+            prepared = cube.entered()
+            for move in prefix:
+                prepared.apply_move(move)
+            tail = _solve_icosahedron(prepared, cancel, replan_positions=True, extended_edges=True)
+            consider(simplify(prefix + tail, 5))
+    except ValueError:
+        pass
+    if len(best) <= _CORNER_ROUTE_TARGETS[cube.n]:
+        if progress:
+            progress(1, 1)
+        return best
+
     retry_cancel = cancel
     if cube.n >= 4:
         deadline = monotonic() + (2.5 if cube.n == 4 else 3.5)
@@ -623,7 +782,7 @@ def solve_icosahedron(cube, cancel=None, progress=None, *, refine=None):
     return best
 
 
-def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False):
+def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False,extended_edges=False):
     """Solve core constraints first and each independent sixty-piece orbit."""
     work=cube.entered()
     g=work.geometry
@@ -677,7 +836,10 @@ def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False):
     for prime in (5,2):
         target=tuple(-v%prime for v in orientations[prime])
         if prime==2:
-            words=_sparse_edge_orientation(target,cube.n)
+            words=_sparse_edge_orientation(target,cube.n,extended=extended_edges,cancel=cancel)
+            if extended_edges and words is not None:
+                basis = _basis_orientation(target,prime,core)
+                words = min(words, basis, key=lambda option: sum(map(len, option)))
         else:
             words=_sparse_twist_orientation(target,cube.n)
         if words is None:

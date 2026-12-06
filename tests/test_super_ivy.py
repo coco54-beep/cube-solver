@@ -1,6 +1,9 @@
+import pytest
+
 from cube.polyhedral import PolyhedralPuzzle
 from cube.polyhedral_scramble import scramble, scramble_length
-from solver.polyhedral import piece_orbits, solve_polyhedral
+from services.solve_service import CancelToken, SolveService
+from solver.polyhedral import inverse_word, piece_orbits, solve_polyhedral
 
 
 def test_super_ivy_geometry_and_orbits():
@@ -22,6 +25,31 @@ def test_super_ivy_solves_and_replays():
     for move in word:
         replay.apply_move(move)
     assert replay.is_solved()
-    # The corrected Rex structure has 42 moving pieces, not the old 21-piece
-    # substitute. Bound the constructive solution for this fixed scramble.
-    assert len(word) <= 600
+    assert len(word) <= 80
+
+
+@pytest.mark.parametrize('kind,maximum', [('super_ivy', 80), ('eight_petals', 26)])
+def test_ivy_variants_solve_the_same_entered_state_with_or_without_history(kind, maximum):
+    source = PolyhedralPuzzle(kind, 3)
+    history = scramble(source, 100, seed=1)
+    recorded = tuple(source.colors)
+    entered = PolyhedralPuzzle(kind, 3, list(recorded))
+    assert entered.scramble_history is None
+
+    results = []
+    SolveService()._run(entered, results.append, None, CancelToken())
+    result, = results
+    assert result.success, result.message
+    assert len(result.moves) <= maximum
+    assert tuple(entered.colors) == recorded
+
+    replay = entered.entered()
+    for move in result.moves:
+        replay.apply_move(move)
+    assert replay.is_solved()
+    for move in inverse_word(result.moves, replay.geometry.spec.turn_order):
+        replay.apply_move(move)
+    assert tuple(replay.colors) == recorded
+
+    entered.scramble_history = history
+    assert solve_polyhedral(entered) == tuple(result.moves)

@@ -366,18 +366,18 @@ def _shorten_intervals(cube, solution, chain, alternatives, deadline, cancel):
     return best
 
 
-def finish_tail(cube, word, cancel=None, progress=None):
+def finish_tail(cube, word, cancel=None, progress=None, *, budget=None):
     """Try a fixed number of full routes only on the remaining long solutions."""
     limit = 102
     if len(word) <= limit:
         return word
     if progress:
         progress(-1, -1)
-    no_deadline = float('inf')
+    deadline = float('inf') if budget is None else monotonic() + max(0., budget)
     state = identify(cube)
     orientations = [(frame, reverse) for frame in _routes(cube.geometry) for reverse in (False, True)]
     ranked = []
-    _shortest(state, orientations, _byte_chain(), no_deadline, cancel, ranked=ranked)
+    _shortest(state, orientations, _byte_chain(), deadline, cancel, ranked=ranked)
     ranked.sort(key=lambda route: route[0])
     chain = _alternative_chain(True)
     best = word
@@ -388,8 +388,10 @@ def finish_tail(cube, word, cancel=None, progress=None):
             (90, 10, 2, False, 0, 24),
             (48, 8, 1, True, 24, 56)):
         for _, oriented, frame, reverse in ranked[start:end]:
-            route = _beam_sift(oriented, chain, width, lookahead, no_deadline, cancel,
+            route = _beam_sift(oriented, chain, width, lookahead, deadline, cancel,
                                commuting=True, preview=preview, cost_weight=weight)
+            if route is None:
+                return best
             if len(route) >= len(best):
                 continue
             candidate = _native_word(route, frame, reverse)
@@ -397,6 +399,62 @@ def finish_tail(cube, word, cancel=None, progress=None):
                 best = candidate
                 if len(best) <= limit:
                     return best
+    return best
+
+
+@lru_cache(maxsize=1)
+def _antipodal_map(model):
+    """Match opposite stickers and certify the reflected face-turn actions."""
+    positions = [mean(sticker.polygon) for sticker in model.stickers]
+    stickers = {key(point): index for index, point in enumerate(positions)}
+    axes = {key(axis): index for index, axis in enumerate(model.spec.axes)}
+    try:
+        slots = tuple(stickers[key(tuple(-v for v in point))] for point in positions)
+        opposite = tuple(axes[key(tuple(-v for v in axis))] for axis in model.spec.axes)
+    except KeyError:
+        return None
+    if any(slots[other] != index for index, other in enumerate(slots)):
+        return None
+    for face, reflected in enumerate(opposite):
+        turn = model.permutation(Move(face, 0, 1))
+        mirror = model.permutation(Move(reflected, 0, 4))
+        if any(slots[target] != mirror[slots[source]] for source, target in enumerate(turn)):
+            return None
+    return slots, opposite
+
+
+def finish_reflected(cube, word, cancel=None, progress=None):
+    """Try the reflected state in other grips and retain a verified shorter word."""
+    if len(word) < 99:
+        return word
+    symmetry = _antipodal_map(cube.geometry)
+    if symmetry is None:
+        return word
+    if progress:
+        progress(-1, -1)
+    slots, opposite = symmetry
+    entered = identify(cube)
+    state = bytes(slots[entered[index]] for index in slots)
+    deadline = monotonic() + 1.05
+    orientations = [(frame, reverse) for frame in _routes(cube.geometry) for reverse in (False, True)]
+    ranked = []
+    direct = _shortest(state, orientations, _byte_chain(), deadline, cancel, ranked=ranked)
+    best = word
+
+    def consider(moves):
+        nonlocal best
+        if len(moves) < len(best):
+            candidate = tuple(Move(opposite[m.axis], m.layer, 5 - m.amount) for m in moves)
+            if _verify(cube, candidate):
+                best = candidate
+
+    consider(direct)
+    chain = _alternative_chain(True)
+    for _, oriented, frame, reverse in nsmallest(30, ranked, key=lambda entry: entry[0]):
+        route = _beam_sift(oriented, chain, 27, 8, deadline, cancel, commuting=True, preview=True)
+        if route is None:
+            break
+        consider(_native_word(route, frame, reverse))
     return best
 
 

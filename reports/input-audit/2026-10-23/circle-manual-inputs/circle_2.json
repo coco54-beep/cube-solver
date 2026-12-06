@@ -56,6 +56,6 @@
   ],
   "success": true,
   "replay_solved": true,
-  "moves": 80,
-  "solve_seconds": 0.0
+  "moves": 52,
+  "solve_seconds": 0.078
 }

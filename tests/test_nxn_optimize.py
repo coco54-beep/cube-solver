@@ -32,6 +32,23 @@ def test_short_cycle_formulas_preserve_other_piece_orbits(n, wings):
                        for _, count in effect.values())
 
 
+@pytest.mark.parametrize('n', (6, 17))
+def test_shared_wing_table_moves_the_right_slices_on_high_orders(n):
+    from solver.nxn_optimize import _wing_commutators
+
+    solved = CubeN.solved(n)
+    for positions in orbit.orbits(n, 2):
+        if len(positions) != 24:
+            continue
+        fixed = [p for p, piece in solved.cubies.items() if len(piece.stickers) >= 2 and p not in positions]
+        maps, words, _ = _wing_commutators(n, positions)
+        for index in random.Random(n).sample(range(len(words)), 4):
+            work = solved.clone()
+            work.apply_moves(orbit.expand(words[index], n, inner_turns=True))
+            assert [work.cubies[p].home for p in positions] == [positions[j] for j in maps[index]]
+            assert all(work.cubies[p] == solved.cubies[p] for p in fixed)
+
+
 def test_same_colour_spare_resolves_two_wrong_centres():
     cube = CubeN.solved(6)
     positions = orbit.orbits(6, 1)[0]
@@ -146,7 +163,8 @@ def test_shared_centre_commutator_replays_the_same_independent_cycles(n):
                if len(piece.stickers) != 1)
 
 
-def test_batch_preparation_uses_visible_centres_and_preserves_the_entered_state():
+@pytest.mark.parametrize('backwards', (False, True))
+def test_batch_preparation_uses_visible_centres_and_preserves_the_entered_state(backwards):
     from scripts.audit_solvers import make_sample
     from solver.nxn_center_batches import prepare_centres
 
@@ -158,10 +176,100 @@ def test_batch_preparation_uses_visible_centres_and_preserves_the_entered_state(
         return sum(piece.stickers != work.cubies[p].stickers
                    for p, piece in solved.cubies.items() if len(piece.stickers) == 1)
 
-    moves, work = prepare_centres(cube, lambda: None)
+    moves, work = prepare_centres(cube, lambda: None, expanded=backwards,
+                                  adjacent_pairs=backwards, backwards=backwards)
     assert moves and wrong_centres(work) < wrong_centres(cube)
     assert cube.cubies == snapshot.cubies
     snapshot.apply_moves(moves)
     assert snapshot.cubies == work.cubies
     assert all(work.cubies[p] == piece for p, piece in cube.cubies.items()
                if len(piece.stickers) != 1)
+
+
+@pytest.mark.parametrize(('n', 'backwards'), ((6, False), (9, True)))
+def test_perpendicular_centre_preparation_preserves_wings_and_fixed_centres(n, backwards):
+    from scripts.audit_solvers import make_sample
+    from solver.nxn_center_batches import prepare_perpendicular_centres
+
+    cube, _ = make_sample('cube', n, 20261203, cover=True)
+    snapshot = cube.clone()
+    goal = CubeN.solved(n)
+
+    def wrong_centres(work):
+        return sum(work.cubies[p].stickers != piece.stickers
+                   for p, piece in goal.cubies.items() if len(piece.stickers) == 1)
+
+    moves, prepared = prepare_perpendicular_centres(cube, lambda: None, backwards=backwards)
+    assert moves and wrong_centres(prepared) < wrong_centres(cube)
+    assert cube.cubies == snapshot.cubies
+    snapshot.apply_moves(moves)
+    assert snapshot.cubies == prepared.cubies
+    assert all(prepared.cubies[p] == piece for p, piece in cube.cubies.items()
+               if len(piece.stickers) != 1 or sum(value != 0 for value in p) == 1)
+
+
+def test_centre_batch_with_middle_and_opposite_slices_preserves_fixed_pieces():
+    from itertools import product
+    from cube.coordinates import coord_values, get_d_maxc
+    from solver.nxn_center_batches import _commutator
+
+    n = 15
+    a, b = coord_values(n)[1:3]
+    outer = get_d_maxc(n)[1]
+    joined = _commutator('R', (0, a), (-a, b), 'U', outer, 1, 3, False)
+    separate = [move for left, right in product((0, a), (-a, b))
+                for move in _commutator('R', (left,), (right,), 'U', outer, 1, 3, False)]
+    source = CubeN.solved(n)
+    work, expected = source.clone(), source.clone()
+    tokens = orbit.expand(joined, n, inner_turns=True, physical_middle=True)
+    assert any(token.startswith('M') for token in tokens)
+    work.apply_moves(_compress(tokens, n, inner_turns=True))
+    expected.apply_moves(orbit.expand(separate, n, inner_turns=True))
+    assert work.cubies == expected.cubies
+    assert all(work.cubies[p] == piece for p, piece in source.cubies.items()
+               if len(piece.stickers) != 1 or sum(value != 0 for value in p) == 1)
+
+
+@pytest.mark.parametrize(('n', 'backwards'), ((12, False), (13, True)))
+def test_wide_centre_preparation_replays_three_or_more_layers(n, backwards):
+    from cube.ghost import custom_move
+    from scripts.audit_solvers import make_sample
+    from solver.nxn_wide_centres import _prepare
+
+    cube, _ = make_sample('cube', n, 20261203, cover=True)
+    entered = cube.clone()
+    solved = CubeN.solved(n)
+    moves, prepared = _prepare(cube, lambda: None, width=4, backwards=backwards)
+
+    assert any(move.startswith('@B') and len(custom_move(move)[1][1]) >= 3 for move in moves)
+    assert cube.cubies == entered.cubies
+    entered.apply_moves(moves)
+    assert entered.cubies == prepared.cubies
+    assert all(prepared.cubies[p] == piece for p, piece in cube.cubies.items()
+               if len(piece.stickers) != 1 or sum(value != 0 for value in p) == 1)
+    assert sum(prepared.cubies[p].stickers != piece.stickers for p, piece in solved.cubies.items()) < (
+        sum(cube.cubies[p].stickers != piece.stickers for p, piece in solved.cubies.items())
+    )
+
+
+def test_reordering_independent_centre_words_preserves_the_scrambled_state():
+    from solver.result import SolveStage
+    from solver.solver_n import _reorder_centre_stages
+
+    n = 12
+    groups = orbit.orbits(n, 1)[:2]
+    stages = [SolveStage('core', '', ["F'"])]
+    for group, setup in zip(groups, ('U', 'F')):
+        atoms, _ = orbit.primitive(n, group, False, lambda: None)
+        moves = orbit.expand(atoms, n, inner_turns=True)
+        stages.append(SolveStage('centres', '', [setup, *moves, setup + "'"]))
+    original = _compress([move for stage in stages for move in stage.moves], n, inner_turns=True)
+    shorter, ordered = _reorder_centre_stages(stages, len(groups), n, lambda: None)
+
+    assert ordered[0] == stages[0]
+    assert len(shorter) < len(original)
+    cube = CubeN.solved(n)
+    reordered = cube.clone()
+    cube.apply_moves(original)
+    reordered.apply_moves(shorter)
+    assert reordered.cubies == cube.cubies

@@ -108,3 +108,17 @@ def test_fixed_tail_shortens_the_previous_over_102_cases(seed, monkeypatch):
     after = megaminx_routes.finish_tail(cube, before)
     assert len(after) <= 102
     assert _solved(cube, after)
+
+
+def test_reflected_tail_keeps_a_shorter_physical_megaminx_solution():
+    from solver.megaminx_routes import _antipodal_map, finish_reflected
+    from solver.polyhedral import scramble_length
+
+    cube = PolyhedralPuzzle('megaminx', 3)
+    scramble(cube, scramble_length(cube), seed=6001)
+    entered = cube.entered()
+    assert _antipodal_map(entered.geometry) is not None
+    before = solve_minx(entered, optimize=False)
+    after = finish_reflected(entered, before)
+    assert len(after) < len(before)
+    assert _solved(entered, after)

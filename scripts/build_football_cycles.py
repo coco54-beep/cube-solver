@@ -121,7 +121,7 @@ def shorten_schedule(cube, record):
             raise ValueError('The shorter football schedule leaves its certified orbits')
         cycles[str(indices[i])] = {'word': encoded(word), 'base': list(base)}
         fixed.update(map(int, slots[i]))
-    print('Fifth-order cycle budget', old_cost, '->', best[0], flush=True)
+    print('Cycle budget', cube.n, old_cost, '->', best[0], flush=True)
     alternate = {'order': [indices[i] for i, _, _ in stages], 'cycles': cycles}
     return {**record, 'alternate_schedule': alternate}
 
@@ -236,7 +236,7 @@ def build(orders=(3,5), path=ASSET):
             record['edge_cycle']={'word':encoded(cycle[0]),
                                   'base':[model.originals[p] for p in cycle[1]]}
             record['edge_flips']=flip_relations(cube,model,cycle)
-        records[str(order)]=shorten_schedule(cube, record) if order == 5 else record
+        records[str(order)]=shorten_schedule(cube, record)
         temporary=path.with_suffix('.bin.tmp')
         temporary.write_bytes(zlib.compress(json.dumps(records,separators=(',',':')).encode('utf-8'),9))
         temporary.replace(path)
@@ -251,10 +251,12 @@ if __name__=='__main__':
     args = parser.parse_args()
     if args.reschedule_existing:
         records = json.loads(zlib.decompress(ASSET.read_bytes()))
-        cube = PolyhedralPuzzle('football', 5)
-        if records['5']['geometry'] != geometry_key(cube.geometry):
-            raise ValueError('Football table does not match its geometry')
-        records['5'] = shorten_schedule(cube, records['5'])
+        for order in args.orders:
+            cube = PolyhedralPuzzle('football', order)
+            record = records[str(order)]
+            if record['geometry'] != geometry_key(cube.geometry):
+                raise ValueError('Football table does not match its geometry')
+            records[str(order)] = shorten_schedule(cube, record)
         args.output.write_bytes(zlib.compress(json.dumps(records, separators=(',', ':')).encode(), 9))
     else:
         build(args.orders, args.output)

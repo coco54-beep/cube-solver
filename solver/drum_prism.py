@@ -9,6 +9,7 @@ import zlib
 from cube.polyhedral import Move
 from solver.lattice_data import geometry_key
 from solver.polyhedral import compose, identify, inverse, piece_orbits, simplify
+from solver.polyhedral_reduction import joined_length
 
 
 def core_points(cube):
@@ -139,6 +140,54 @@ def _colored_core(cube, record, cancel, progress):
             raise ValueError('The entered puzzle is not a legal state')
 
 
+@lru_cache(maxsize=4)
+def _colour_rows(kind, n, order):
+    forward = _assets()[f'{kind}:{n}']['rows']
+    backward = _labeled_rows(kind, n, order)
+    return tuple(tuple((permutation[pivot], bytes(permutation), backward[pivot][int(slot)][1])
+                       for slot, (permutation, _) in row.items())
+                 for pivot, row in enumerate(forward))
+
+
+def colour_route(cube, cancel=None, *, width, penalty):
+    """Keep short competing assignments for interchangeable coloured pieces."""
+    points = _record(cube)['points']
+    order = cube.geometry.spec.turn_order
+    rows = _colour_rows(cube.puzzle_kind, cube.n, order)
+    goal = bytes(cube.geometry.stickers[s].face for s in points)
+    frontier = [(bytes(cube.colors[s] for s in points), ())]
+    for pivot in range(len(points) - 1, -1, -1):
+        if cancel and cancel():
+            raise InterruptedError()
+        row = rows[pivot]
+        if len(row) == 1 and not row[0][2]:
+            frontier = [(colours, word) for colours, word in frontier if colours[pivot] == goal[pivot]]
+            if frontier:
+                continue
+            return None
+        children = {}
+        for state, word in frontier:
+            for source, action, suffix in row:
+                if state[source] != goal[pivot]:
+                    continue
+                child = bytes(map(state.__getitem__, action)) if suffix else state
+                cost = joined_length(word, suffix, order)
+                previous = children.get(child)
+                if previous is None or cost < previous[0]:
+                    children[child] = cost, word, suffix
+        if not children:
+            return None
+
+        def rank(state):
+            return children[state][0] + penalty * sum(a != b for a, b in zip(state[:pivot], goal))
+
+        frontier = []
+        for state in sorted(children, key=rank)[:width]:
+            _, prefix, suffix = children[state]
+            frontier.append((state, simplify(prefix + suffix, order)))
+    return min((word for _, word in frontier), key=len)
+
+
 def _core_atoms(cube):
     """Every non-identity power of every legal layer turn."""
     from solver.polyhedral_optimize import _atoms
@@ -206,52 +255,81 @@ def _optimize_core(cube, record, cancel=None, budget=_CORE_OPTIMIZE_BUDGET):
     return best
 
 
-def solve_drum_prism(cube, cancel=None, progress=None, verify=True):
-    record = _record(cube)
-    full = identify(cube)  # Colour counts, physical piece combinations and handedness.
-    if cube.puzzle_kind == 'war_drum':
-        # The War Drum core is expanded here; the pentahedron re-expands its
-        # own core in solver.pentahedron_high, so it must stay raw.
-        word = _optimize_core(cube, record, cancel)
-    else:
-        word = _labeled_core(cube, record, cancel, progress, full=full)
-        if word is None:
-            word = _colored_core(cube, record, cancel, progress)
-    if not verify and cube.puzzle_kind != 'war_drum':
-        return word
+def _replay(cube, word, cancel):
     work = cube.entered()
-    solution = list(word)
     for i, move in enumerate(word):
         if i % 64 == 0 and cancel and cancel():
             raise InterruptedError()
         work.apply_move(move)
-    if cube.puzzle_kind == 'war_drum':
-        from solver.polyhedral_reduction import Transports, costed_cycle_word, orbit_word
-        use_short_cycles = cube.n >= 4
-        for stage, (orbit_id, data) in enumerate(record['cycles'].items()):
-            if cancel and cancel():
-                raise InterruptedError()
-            orbit = piece_orbits(cube.puzzle_kind, cube.n)[int(orbit_id)]
-            state = identify(work)
-            indexes = {p: i for i, p in enumerate(orbit)}
-            destination = [None]*len(orbit)
-            for home in orbit:
-                pos = work.geometry.stickers[state[work.geometry.pieces[home][0]]].piece
-                destination[indexes[pos]] = indexes[home]
-            primitive = tuple(Move(*m) for m in data['word'])
-            transports = Transports(work, orbit, tuple(data['base']), cancel,
-                                    both_directions=True,
-                                    primitive=primitive if use_short_cycles else None)
-            moves = orbit_word(transports, orbit, destination, primitive, solution,
-                               alternatives=len(work.geometry.pieces[orbit[0]]) == 1)
-            if use_short_cycles:
-                moves = costed_cycle_word(transports, orbit, destination, primitive,
-                                          moves, solution, budget=.08)
-            for move in moves:
-                work.apply_move(move)
-            solution.extend(moves)
-            if progress:
-                progress(stage+1, len(record['cycles']))
+    return work
+
+
+def finish_drum(cube, prefix, record, cancel, progress, *, transports_cache=None):
+    from itertools import chain
+    from solver.polyhedral_cycle_symmetry import cycle_variants, rotated_cycles
+    from solver.polyhedral_reduction import Transports, color_orbit_word, costed_cycle_word, orbit_word
+
+    work = _replay(cube, prefix, cancel)
+    geometry = work.geometry
+    solution = list(prefix)
+    prior = set(record['points'])
+    orbits = piece_orbits(cube.puzzle_kind, cube.n)
+    for stage, (orbit_id, data) in enumerate(record['cycles'].items()):
+        if cancel and cancel():
+            raise InterruptedError()
+        index = int(orbit_id)
+        orbit = orbits[index]
+        slots = tuple(s for piece in orbit for s in geometry.pieces[piece])
+        if all(work.colors[s] == geometry.stickers[s].face for s in slots):
+            prior.update(slots)
+            continue
+        state = identify(work, only=(index,))
+        indexes = {p: i for i, p in enumerate(orbit)}
+        destination = [None] * len(orbit)
+        for home in orbit:
+            position = geometry.stickers[state[geometry.pieces[home][0]]].piece
+            destination[indexes[position]] = indexes[home]
+        primitive = tuple(Move(*m) for m in data['word'])
+        base = tuple(data['base'])
+        if transports_cache is None:
+            transports = Transports(work, orbit, base, cancel, both_directions=True,
+                                    primitive=primitive if cube.n >= 4 else None)
+        else:
+            transports = transports_cache.get(index)
+            if transports is None:
+                protected = tuple(sorted(prior))
+                roots = chain(rotated_cycles(work, base, primitive, cancel),
+                              cycle_variants(work, orbit, primitive, protected, cancel))
+                transports = Transports(work, orbit, base, cancel, both_directions=True,
+                                        primitive=primitive, cycle_roots=roots)
+                transports_cache[index] = transports
+        centres = len(geometry.pieces[orbit[0]]) == 1
+        moves = orbit_word(transports, orbit, destination, primitive, solution, alternatives=centres)
+        if cube.n >= 4:
+            moves = costed_cycle_word(transports, orbit, destination, primitive, moves, solution, budget=.08)
+        if centres and transports_cache is not None:
+            moves = color_orbit_word(work, transports, orbit, primitive, moves, solution,
+                                     budget=.015, protected=tuple(sorted(prior)))
+        for move in moves:
+            work.apply_move(move)
+        solution.extend(moves)
+        prior.update(slots)
+        if progress:
+            progress(stage + 1, len(record['cycles']))
     if not work.is_solved():
         raise ValueError('Puzzle solution replay failed')
-    return simplify(solution, cube.geometry.spec.turn_order)
+    return simplify(solution, geometry.spec.turn_order)
+
+
+def solve_drum_prism(cube, cancel=None, progress=None, verify=True):
+    record = _record(cube)
+    full = identify(cube)  # Colour counts, physical piece combinations and handedness.
+    if cube.puzzle_kind == 'war_drum':
+        word = _optimize_core(cube, record, cancel)
+        return finish_drum(cube, word, record, cancel, progress)
+    word = _labeled_core(cube, record, cancel, progress, full=full)
+    if word is None:
+        word = _colored_core(cube, record, cancel, progress)
+    if verify and not _replay(cube, word, cancel).is_solved():
+        raise ValueError('Puzzle solution replay failed')
+    return word

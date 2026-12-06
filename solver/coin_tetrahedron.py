@@ -7,6 +7,13 @@ def solve_coin_tetrahedron(cube,cancel=None,progress=None):
     if cancel and cancel(): raise InterruptedError()
     identify(cube)
     if cube.is_solved(): return ()
+    from solver.coin_routes import short_coin_word
+
+    shorter = short_coin_word(cube, cancel)
+    if shorter is not None and len(shorter) <= 19:
+        if progress:
+            progress(1, 1)
+        return shorter
     work=cube.entered()
     g=work.geometry
     solution=[]
@@ -48,4 +55,5 @@ def solve_coin_tetrahedron(cube,cancel=None,progress=None):
     solution.extend(word)
     if not work.is_solved(): raise ValueError('Coin Tetrahedron solution replay failed')
     if progress: progress(1,1)
-    return simplify(solution,3)
+    word = simplify(solution, 3)
+    return min((word, shorter), key=len) if shorter is not None else word

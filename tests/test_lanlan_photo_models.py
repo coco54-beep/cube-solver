@@ -179,6 +179,34 @@ def test_observed_scramble_reentry_solves_without_a_scramble_log(kind,n,length):
     clear()
 
 
+@pytest.mark.parametrize('kind,n,limit', (
+    ('dodecahedron_2',2,11), ('dodecahedron_3',3,43), ('rhombic_3',3,42),
+    ('rhombic_4',4,185), ('rhombic_mask_4',4,115),
+))
+def test_dodecahedral_shell_short_routes_replay_the_entered_surface(kind,n,limit):
+    from random import Random
+    from cube.ghost import inverse_move
+    from cube.scramble import random_scramble
+    from demo.expanded_support import make_cube
+    from services.solve_service import CancelToken,SolveService
+
+    source=make_cube(kind,n)
+    source.apply_moves(random_scramble(n,Random(20261203),kind))
+    draft=reenter(source)
+    before=visible(draft)
+    answers=[]
+    SolveService()._run(draft,answers.append,None,CancelToken())
+    result,=answers
+    assert result.success,result.message
+    assert 0<result.move_count<=limit
+    assert visible(draft)==before
+    replay=draft.clone()
+    replay.apply_moves(result.moves)
+    assert replay.is_solved()
+    replay.apply_moves([inverse_move(move) for move in reversed(result.moves)])
+    assert visible(replay)==before
+
+
 def test_photographed_models_have_one_home_in_existing_categories():
     from candidate_puzzles import CATALOGUE_FAMILIES,BY_KIND
     from demo.expanded_support import entry_screen

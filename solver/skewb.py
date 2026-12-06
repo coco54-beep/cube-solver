@@ -141,6 +141,26 @@ def solve_skewb(cube, cancel_event=None, progress=None):
     return word
 
 
+def solve_rhombic_skewb(cube, cancel=None, progress=None):
+    """Search the complete four-axis shell before using its reduction."""
+    from solver.expanded_polyhedra import solve_expanded
+    from solver.polyhedral_search import _search_core
+    from solver.solution_loops import shorten_polyhedral_word
+
+    try:
+        word = _search_core(cube, cancel, progress, finish_depth=5)
+        replay = cube.entered()
+        for move in word:
+            if cancel and cancel():
+                raise InterruptedError()
+            replay.apply_move(move)
+        if replay.is_solved():
+            return word
+    except (ImportError, TimeoutError, ValueError):
+        pass
+    return shorten_polyhedral_word(cube, solve_expanded(cube, cancel, progress), cancel)
+
+
 def solve_high_order_core(cube, cancel=None, progress=None):
     """Solve a 5/7 Skewb's corner/face-centre core with the 3x3 solver.
 

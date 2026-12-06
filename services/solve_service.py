@@ -196,6 +196,9 @@ class SolveService:
                 started=perf_counter()
                 moves=solve_bandaged_cube(cube, cancel.is_set)
                 result=SolveResult(True,list(moves),'',int((perf_counter()-started)*1000),len(moves),[])
+            elif getattr(cube, 'appearance_kind', None) in ('penrose_2', 'penrose_3', 'penrose_4'):
+                from solver.penrose import solve_penrose
+                result = solve_penrose(cube, cancel, cb)
             elif isinstance(cube, Cube2):
                 from solver.solver2 import solve_2x2
                 result = solve_2x2(cube, cancel_event=cancel, progress_callback=cb)

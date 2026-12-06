@@ -1,7 +1,9 @@
 """Independent restoration of AJ's deep/shallow corner-turning mechanism."""
 from cube.polyhedral import Move
 from solver.polyhedral import identify,piece_orbits,simplify,_parity,inverse_word
-from solver.rex_dodecahedron import prepared,flip_paths
+from solver.rex_dodecahedron import (
+    prepared, flip_paths, compare_curved_finishes, curved_stage_word,
+)
 
 
 def validate(cube):
@@ -21,6 +23,10 @@ def validate(cube):
 
 
 def solve(cube,cancel=None,progress=None):
+    return compare_curved_finishes(cube, _solve, cancel, progress)
+
+
+def _solve(cube,cancel=None,progress=None,*,optimize=False):
     from solver.polyhedral_reduction import Transports,orbit_word
     if cancel and cancel():raise InterruptedError()
     work=cube.entered();g=work.geometry;orbits=piece_orbits(cube.puzzle_kind,cube.n)
@@ -56,8 +62,12 @@ def solve(cube,cancel=None,progress=None):
             destination[local[g.stickers[state[g.pieces[home][0]]].piece]]=local[home]
         if _parity(destination):raise ValueError('aj.error.orbit_parity')
         if destination!=list(range(len(orbit))):
-            primitive,base=macros[i];transport=Transports(work,orbit,base,cancel,both_directions=True)
-            word=orbit_word(transport,orbit,destination,primitive,solution,search_budget=.06)
+            primitive,base=macros[i]
+            if optimize:
+                word = curved_stage_word(work, orbit, destination, primitive, base, solution, finished, cancel)
+            else:
+                transport=Transports(work,orbit,base,cancel,both_directions=True)
+                word=orbit_word(transport,orbit,destination,primitive,solution,search_budget=.06)
             for move in word:
                 if cancel and cancel():raise InterruptedError()
                 work.apply_move(move)

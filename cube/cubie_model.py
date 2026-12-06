@@ -109,6 +109,9 @@ class BaseCube:
 
     def is_solved(self) -> bool:
         """每面方向 sticker 颜色数量 == n*n 且同色。"""
+        if getattr(self, 'appearance_kind', None) in ('penrose_2', 'penrose_3', 'penrose_4'):
+            from cube.penrose_entry import visibly_solved
+            return visibly_solved(self)
         from cube.coordinates import coord_values, get_d_maxc
 
         d, maxc = get_d_maxc(self.n)

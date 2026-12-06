@@ -8,7 +8,9 @@ import numpy as np
 
 from cube.polyhedral import Move
 from solver.polyhedral import apply_word, identify, inverse, inverse_word, piece_orbits, simplify
-from solver.polyhedral_reduction import Transports, color_orbit_word, costed_cycle_word, orbit_word
+from solver.polyhedral_reduction import (
+    Transports, _minx_centre_word, color_orbit_word, costed_cycle_word, orbit_word, placing_cycle_word,
+)
 from solver.icosahedron import orientation_vector, relation_coefficients
 from solver.lattice_data import geometry_key
 from solver.nxn_orbits import three_cycles
@@ -55,23 +57,33 @@ def _assets():
     return json.loads(zlib.decompress((Path(__file__).parent/'data'/'football_cycles.bin').read_bytes()))
 
 
-def _football_beam_start(cube, cancel, progress):
+def _football_beam_start(cube, cancel, progress, *, extended=False):
     from solver.high_minx_reduction import native_beam
+    from solver.polyhedral_optimize import _atoms
+
     work=cube.entered()
     orbits=piece_orbits(cube.puzzle_kind,cube.n)
     positions=[p for o in orbits if len(o)>1 for p in o]
-    beam=tuple(native_beam(work,positions,cancel,progress,width=64,max_depth=40))
+    if extended:
+        width, depth = 36, 95
+    elif cube.n == 3:
+        width, depth = 48, 48
+    else:
+        width, depth = 64, 40
+    beam = tuple(native_beam(work, positions, cancel, progress, width=width, max_depth=depth,
+                             allowed_moves=_atoms(work)))
     return work, beam
 
 
 def _solve_football_with_beam(cube,cancel=None,progress=None,*,improve_flips=True,cycle_roots=None,
-                              start=None,prepare_orbits=False,transport_cache=None):
+                              start=None,prepare_orbits=False,centre_route=False,transport_cache=None):
     """Try native layer turns before starting the orbit reduction."""
     work, beam = _football_beam_start(cube, cancel, progress) if start is None else start
     if not beam:
         return None
     tail=_solve_football(work,cancel,progress,improve_flips=improve_flips,
                          cycle_roots=cycle_roots,alternate_schedule=True,prepare_orbits=prepare_orbits,
+                         centre_route=centre_route,
                          transport_cache=transport_cache)
     return simplify(beam+tuple(tail),cube.geometry.spec.turn_order)
 
@@ -96,68 +108,28 @@ def _solve_deep_football(cube, cancel, progress, improve_flips, cycle_roots, ref
         other = None
     if other is not None and len(other) <= len(best) + 30 and _replay_solved(cube, other, cancel):
         options.append(other)
-    return min((refine(word) for word in options), key=len) if refine else min(options, key=len)
+    best = min((refine(word) for word in options), key=len) if refine else min(options, key=len)
+    if cube.n != 5:
+        return best
 
-
-def _placing_cycle_word(transports, orbit, destination, primitive, fallback, prefix):
-    """Search cycles that place a piece directly, including interchangeable centres."""
-    from solver.polyhedral_reduction import _cycle_splits, joined_length
-
-    size = len(orbit)
-    centres = transports.centre_goal is not None
-    goal = np.asarray(transports.centre_goal if centres else range(size))
-    state = goal[list(destination)].copy()
-    order = transports.order
-    word = ()
-    prefix = simplify(prefix, order)
-    limit = joined_length(prefix, fallback, order)
-    while np.any(state != goal):
-        if transports.cancel and transports.cancel():
-            raise InterruptedError()
-        wrong = np.flatnonzero(state != goal)
-        # x moves to y and fixes it. Any improving three-cycle has such a link.
-        x, y = np.nonzero(state[:, None] == goal[wrong])
-        y = wrong[y]
-        spare = np.arange(size) if centres else wrong
-        a, b, c = np.broadcast_arrays(x[:, None], y[:, None], spare)
-        distinct = (a != b) & (a != c) & (b != c)
-        a, b, c = a[distinct], b[distinct], c[distinct]
-        codes = np.minimum.reduce(((a*size+b)*size+c, (b*size+c)*size+a, (c*size+a)*size+b))
-        codes = np.unique(codes)
-        a, b, c = codes // (size*size), (codes // size) % size, codes % size
-        gain = ((state[c] == goal[a]).astype(int) + (state[a] == goal[b]) + (state[b] == goal[c])
-                - (state[a] == goal[a]) - (state[b] == goal[b]) - (state[c] == goal[c]))
-        valid = (gain > 0) & (transports.parents[codes] >= 0)
-        if not centres:
-            valid &= _cycle_splits(state, np.column_stack((a, b, c)))
-        candidates = np.flatnonzero(valid)
-        if not len(candidates):
-            return fallback
-        cursor = codes[candidates]
-        cost = np.full(len(cursor), len(primitive))
-        while True:
-            parent = transports.parents[cursor]
-            moving = parent != cursor
-            if not moving.any():
-                break
-            cost += 2 * moving
-            cursor = parent
-        ranked = np.argsort(6 * cost // gain[candidates], kind='stable')
-        best = None
-        # Only the turns at the join can cancel a short setup. Compare the
-        # complete prefix once when deciding whether to accept this route.
-        joined = simplify(prefix[-32:] + word[-32:], order) if len(word) < 32 else word[-32:]
-        for i in candidates[ranked[:12]]:
-            triple = int(a[i]), int(b[i]), int(c[i])
-            macro = transports.conjugate(tuple(orbit[p] for p in triple), primitive)
-            extra = joined_length(joined, macro, order) - len(joined)
-            score = (extra / gain[i], extra, -gain[i])
-            if best is None or score < best[0]:
-                best = score, triple, macro
-        _, (x, y, z), macro = best
-        state[x], state[y], state[z] = state[z], state[x], state[y]
-        word = simplify(word + macro, order)
-    return word if joined_length(prefix, word, order) < limit else fallback
+    # Deep Rayminx states can reach the same guarded stages with different
+    # centre colour assignments or a different native-turn preparation.
+    for threshold, extended, centre_route in ((2500, False, True), (2600, True, False)):
+        if len(best) < threshold:
+            break
+        try:
+            preparation = _football_beam_start(cube, cancel, None, extended=True) if extended else start
+            candidate = _solve_football_with_beam(
+                cube, cancel, improve_flips=improve_flips, cycle_roots=cycle_roots,
+                start=preparation, prepare_orbits=True, centre_route=centre_route,
+                transport_cache=transport_cache,
+            )
+        except ValueError:
+            continue
+        if candidate is not None and len(candidate) <= len(best) + 30 and _replay_solved(cube, candidate, cancel):
+            candidate = refine(candidate) if refine else candidate
+            best = min(best, candidate, key=len)
+    return best
 
 
 def solve_football(cube,cancel=None,progress=None,optimize_flips=True,*,refine=None):
@@ -254,16 +226,21 @@ def solve_football(cube,cancel=None,progress=None,optimize_flips=True,*,refine=N
         except ValueError as exc:
             logging.getLogger(__name__).warning('Football orbit preparation rejected: %s', exc)
             prepared = None
+    if not fifth_order and len(best) >= 300:
+        try:
+            prepared = _solve_deep_football(cube, cancel, None, optimize_flips, {}, refine)
+        except ValueError as exc:
+            logging.getLogger(__name__).warning('Football preparation rejected: %s', exc)
     if refine is not None:
         best = refine(best)
-        if prepared is not None:
+        if fifth_order and prepared is not None:
             prepared = refine(prepared)
     return prepared if prepared is not None and len(prepared) < len(best) else best
 
 
 def _solve_football(cube,cancel=None,progress=None,improve_flips=False,*,cycle_roots=None,
                     require_shorter_flip=False,alternate_schedule=False,costed_cycles=True,
-                    prepare_orbits=False,transport_cache=None):
+                    prepare_orbits=False,centre_route=False,transport_cache=None):
     if cancel and cancel():
         raise InterruptedError()
     work=cube.entered()
@@ -322,7 +299,7 @@ def _solve_football(cube,cancel=None,progress=None,improve_flips=False,*,cycle_r
         word = orbit_word(transports,orbit,destination,primitive,solution,alternatives=centres)
         direct = prepare_orbits and bool(alternate) and protected is not None
         if direct:
-            candidate = _placing_cycle_word(transports, orbit, destination, primitive, word, solution)
+            candidate = placing_cycle_word(transports, orbit, destination, primitive, word, solution)
             if candidate is not word:
                 slots = (*protected, *(s for piece in orbit for s in g.pieces[piece]))
                 probe = work.entered()
@@ -342,6 +319,8 @@ def _solve_football(cube,cancel=None,progress=None,improve_flips=False,*,cycle_r
         if not direct and cycle_roots is not None and centres:
             word = color_orbit_word(work, transports, orbit, primitive, word, solution,
                                     budget=.055, protected=protected)
+        if direct and centres and centre_route:
+            word = _minx_centre_word(work, transports, orbit, primitive, word, solution, protected)
         execute(word)
 
     if core is not None:

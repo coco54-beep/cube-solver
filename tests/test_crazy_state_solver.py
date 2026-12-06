@@ -32,3 +32,26 @@ def test_cancel_and_resource_model_guard(monkeypatch,kind):
         patch.setattr(module,'fingerprint',lambda kind:'different mechanism')
         with pytest.raises(ValueError,match='circle2.table_version'):table(kind)
     table.cache_clear()
+
+
+@pytest.mark.parametrize('kind', KINDS)
+def test_long_planet_colour_routes_are_compact_and_reversible(kind):
+    from cube.polyhedral_scramble import scramble_length
+    from services.solve_service import CancelToken, SolveService
+    from solver.polyhedral import inverse_word
+
+    source = PolyhedralPuzzle(kind, 3)
+    scramble(source, scramble_length(source), 20261206)
+    entered = PolyhedralPuzzle(kind, 3, list(source.colors)).entered()
+    original = tuple(entered.colors)
+    replies = []
+    SolveService()._run(entered, replies.append, None, CancelToken())
+    result, = replies
+    assert result.success and 0 < len(result.moves) < 625
+    assert not entered.circle_history and tuple(entered.colors) == original
+    for move in result.moves:
+        entered.apply_move(move)
+    assert entered.is_solved()
+    for move in inverse_word(result.moves, 4):
+        entered.apply_move(move)
+    assert tuple(entered.colors) == original

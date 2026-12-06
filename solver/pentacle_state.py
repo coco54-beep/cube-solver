@@ -97,11 +97,10 @@ def solve_pentacle_state(cube,cancel=None,progress=None,*,seconds=None):
            for i,c in enumerate(state)):raise ValueError('pentacle.invalid_colours')
     for orbit in data['orbits']:
         if Counter(state[i] for i in orbit)!=Counter(wanted[i] for i in orbit):raise ValueError('pentacle.invalid_colours')
-    begun=monotonic();nodes=0;seen=set()
+    begun=monotonic();seen=set()
+
     def visit(level,current):
-        nonlocal nodes
         if cancel and cancel():raise InterruptedError()
-        nodes+=1
         if seconds is not None and monotonic()-begun>seconds:raise ValueError('rigid.search_limit')
         if current==wanted:return ()
         if level==len(data['base']) or (level,current) in seen:return None
@@ -115,14 +114,29 @@ def solve_pentacle_state(cube,cancel=None,progress=None,*,seconds=None):
             tail=visit(level+1,child)
             if tail is not None:return (entry,)+tail
         return None
-    factors=visit(0,tuple(state))
-    if factors is None:raise ValueError('pentacle.state_unreachable')
-    word=prefix+tuple(Move(a,l,-n) for entry in factors for a,l,n in reversed(entry['word']))
-    replay=cube.clone()
-    for i,move in enumerate(word):
-        if cancel and cancel():raise InterruptedError()
-        replay.apply_move(move)
-        if progress and i%20==0:progress(i,len(word))
-    if not replay.is_solved():raise ValueError('pentacle.replay_failed')
-    if progress:progress(len(word),len(word))
-    return word
+    from solver.pentacle_routes import compact_turns, pentacle_candidates
+    candidates = []
+    if seconds is None:
+        candidates.extend(compact_turns(prefix + word) for word in pentacle_candidates(state, wanted, cancel))
+    factors = visit(0, tuple(state))
+    if factors is not None:
+        fallback = prefix + tuple(Move(a, l, -n) for entry in factors for a, l, n in reversed(entry['word']))
+        candidates.extend((compact_turns(fallback), fallback))
+    if not candidates:
+        raise ValueError('pentacle.state_unreachable')
+    for word in sorted(dict.fromkeys(candidates), key=len):
+        replay = cube.clone()
+        try:
+            for i, move in enumerate(word):
+                if cancel and cancel():
+                    raise InterruptedError()
+                replay.apply_move(move)
+                if progress and i % 20 == 0:
+                    progress(i, len(word))
+        except ValueError:
+            continue
+        if replay.is_solved():
+            if progress:
+                progress(len(word), len(word))
+            return word
+    raise ValueError('pentacle.replay_failed')

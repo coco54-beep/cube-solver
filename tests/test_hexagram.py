@@ -124,3 +124,41 @@ def test_scramble_then_twist_remains_solvable_after_save_and_reload():
     assert len(answers) == 1 and answers[0].success
     assert restored.clone().apply_moves(answers[0].moves).is_solved()
     assert restored.signature() == before
+
+
+def test_app_uses_shorter_observed_solution_for_builtin_hexagram_scramble(monkeypatch):
+    from services.solve_service import CancelToken, SolveService
+    from solver.hexagram import _profile, solve
+    from solver.rigid_shape import solve_recorded_turns
+
+    def unexpected_placement_search():
+        pytest.fail('An aligned physical observation already verified these piece orientations')
+
+    monkeypatch.setattr(_profile, 'local_patterns', unexpected_placement_search)
+    source = scrambled(0, jumble=False)
+    entered = HexagramCube.from_observation(source.observation_data())
+    assert entered.history is None
+    observed = solve(entered)
+    recorded = solve_recorded_turns(source, lambda: None)
+    results = []
+    SolveService()._run(source, results.append, None, CancelToken())
+    result, = results
+
+    assert result.success, result.message
+    assert len(result.moves) == len(observed) < len(recorded)
+    assert source.clone().apply_moves(result.moves).is_solved()
+
+
+def test_hexagram_can_still_restore_legal_shape_when_observed_search_times_out(monkeypatch):
+    from solver.hexagram import _profile, solve
+    from solver.rigid_shape import solve_recorded_turns
+
+    source = scrambled(0, jumble=True)
+    recorded = solve_recorded_turns(source, lambda: None)
+
+    def time_out(*_, **options):
+        raise TimeoutError('copter.shape_unresolved')
+
+    monkeypatch.setattr(_profile, 'solve', time_out)
+    assert solve(source) == recorded
+    assert source.clone().apply_moves(recorded).is_solved()

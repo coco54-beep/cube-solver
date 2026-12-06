@@ -58,8 +58,8 @@ def _checked(cancel):
 
 def native_beam(work, positions, cancel=None, progress=None,
                 width=_BEAM_WIDTH, max_depth=_BEAM_DEPTH,accelerated=True,
-                *, allowed_moves=None):
-    """Greedily maximise the number of solved pieces with native ring turns."""
+                *, allowed_moves=None, allowed_words=None):
+    """Greedily maximise the number of solved pieces with legal preparations."""
     g = work.geometry
     index = {p: i for i, p in enumerate(positions)}
     m = len(positions)
@@ -73,9 +73,12 @@ def native_beam(work, positions, cancel=None, progress=None,
     invs, atoms, rings = [], [], []
     seen = set()
     identity = tuple(range(m))
-    for mv in _native_moves(work) if allowed_moves is None else allowed_moves:
+    if allowed_words is None:
+        moves = _native_moves(work) if allowed_moves is None else allowed_moves
+        allowed_words = ((move,) for move in moves)
+    for word in allowed_words:
         _checked(cancel)
-        perm = g.permutation(mv)
+        perm = g.permutation(word[0]) if len(word) == 1 else apply_word(g, word)
         local = [index[g.stickers[perm[g.pieces[p][0]]].piece] for p in positions]
         inv = [0] * m
         for j in range(m):
@@ -87,7 +90,7 @@ def native_beam(work, positions, cancel=None, progress=None,
             continue
         seen.add(inv)
         invs.append(inv)
-        atoms.append(mv)
+        atoms.append(word)
         # A native turn only permutes a small ring of positions, so scores and
         # states can be updated there instead of over every piece.
         rings.append(tuple((i, inv[i]) for i in range(m) if inv[i] != i))
@@ -154,9 +157,10 @@ def native_beam(work, positions, cancel=None, progress=None,
             best_count,best_path=bc,winner[0]
         if best_count == m:
             break
-    for mv in best_path:
+    result = [move for preparation in best_path for move in preparation]
+    for mv in result:
         work.apply_move(mv)
-    return list(best_path)
+    return result
 
 
 def _orbit_plan(work, orbit, base, primitive, state, prefix, cancel, search_budget):

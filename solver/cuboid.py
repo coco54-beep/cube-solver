@@ -1,6 +1,7 @@
 """State-based cuboid restoration with legal replay on the entered model."""
 from collections import Counter
 from cube.cuboid import CuboidCube, FIXED_SHAPE_KINDS
+from cube.letter_cube import EXTENSIONS
 from solver.polyhedral import inverse_word,simplify
 
 
@@ -19,6 +20,9 @@ def validate_cuboid(cube):
 def solve_cuboid(cube,cancel=None,progress=None):
  from solver.messages import tr
  if cancel and cancel():raise InterruptedError()
+ if cube.puzzle_kind=='mirror_camouflage_3':
+  cube=cube.entered()
+  cube.history=None
  validate_cuboid(cube)
  if cube.puzzle_kind=='floppy_133':
   from solver.floppy import solve_floppy
@@ -34,7 +38,9 @@ def solve_cuboid(cube,cancel=None,progress=None):
    if not state.can_apply(move):return False
    state.apply_move(move)
   return state.is_solved()
- history=cube.history
+ state_based = (cube.puzzle_kind.startswith('cuboid_') or cube.puzzle_kind == 'camouflage_3'
+                or cube.puzzle_kind in EXTENSIONS)
+ history = None if state_based else cube.history
  if history is not None:
   word=simplify(inverse_word(history,4),4)
   # Only neighbouring turns on one axis are combined; bonded pieces remain

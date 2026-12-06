@@ -76,10 +76,12 @@ def test_random_state_roundtrip_manual_observations_and_physical_solve(kind, cou
     word = solve_articulated(cube)
     solved=monotonic()
     assert cube.frames == before and not cube.history
-    assert len(word) < 1000
+    assert len(word) <= (28 if kind == 'tangram' else 170)
     replay = cube.clone()
     replay.apply_moves(word)
     assert replay.is_solved()
+    replay.apply_moves(move.inverse(6) for move in reversed(word))
+    assert replay.frames == before
     values=dict(kind=kind,seed=seed,scramble_turns=count,
                 visible_observations=sum(map(len,state['views'])),
                 manual_history_empty=True,geometry_matches=True,
@@ -112,6 +114,30 @@ def test_cancel_preserves_manual_state(kind):
     with pytest.raises(InterruptedError):
         solve_articulated(cube, cancel=lambda: True)
     assert cube.frames == before and not cube.history
+
+
+@pytest.mark.parametrize('kind', ['tangram', 'tangram_extreme'])
+def test_tangram_uses_the_same_state_solver_with_a_retained_scramble(kind):
+    cube = scrambled(kind, 19, 40)
+    independent = ArticulatedCube(kind, cube.frames)
+    assert cube.history and not independent.history
+    moves = solve_articulated(independent)
+    assert solve_articulated(cube) == moves
+    assert cube.clone().apply_moves(moves).is_solved()
+
+
+def test_omitting_tangram_regrip_reorients_later_turns():
+    from solver.tangram_routes import omit_regrips
+
+    cube = ArticulatedCube('tangram_extreme')
+    model = geometry(cube.puzzle_kind)
+    regrip = tuple(Move(cube.principal_axis, layer, 2) for layer in range(3))
+    source = cube.clone().apply_move(Move(0, 0, 3))
+    word = regrip + (Move(1, 0, 3),)
+    assert source.clone().apply_moves(word).is_solved()
+    shortened = omit_regrips(model, word)
+    assert shortened == (Move(0, 0, 3),)
+    assert source.clone().apply_moves(shortened).is_solved()
 
 
 def test_table_rejects_changed_physical_geometry(tmp_path):

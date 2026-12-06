@@ -18,7 +18,8 @@ class FourteenSolver(MaterialSolver):
 
 
 _profile=FourteenSolver(Helicopter14Cube,AlignedHelicopter14,generators,source_key,expand,observed_colors,
-                       'helicopter_14_jumbling_group.bin',complete_group=False)
+                       'helicopter_14_jumbling_group.bin',complete_group=False,
+                       physical_leaf_costs=True,short_routes=True)
 ASSET=_profile.asset
 validate=_profile.validate
 solve=_profile.solve

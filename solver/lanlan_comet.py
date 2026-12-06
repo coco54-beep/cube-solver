@@ -124,12 +124,70 @@ def solve_colours(colors,cancel=None,progress=None,seconds=30.):
         if progress and nodes%128==0:progress(-1,0)
     if found is None:raise ValueError('The entered puzzle is not a legal state')
     result=simplify(tuple(move for word in found for move in inverse_word(word,2)),2)
+    from solver.edge_colour_routes import rotated_sift_candidates, shorten_edge_bridges, sift_candidates
+
+    plans=sift_candidates(cube,base,rows,expand,cancel,labelled=start)
+    diverse = sift_candidates(cube, base, rows, expand, cancel, labelled=start, diverse=True)
+    rotated = rotated_sift_candidates(cube, base, rows, expand, cancel, labelled=start)
+    plans = (*plans, *diverse, *rotated)
+    result=min((result,*plans),key=lambda word:len(expand(word)))
+    alternatives = _edge_routes(cube, start, base, rows, found, guard, cancel)
+    result = min((result, *alternatives), key=lambda word: len(expand(word)))
     replay=cube.clone()
     for move in result:guard();replay.apply_move(move)
     if not replay.is_solved():raise ValueError('LanLan Comet colour replay failed')
     from solver.solution_loops import shorten_polyhedral_word
-    result=shorten_polyhedral_word(cube,result,cancel)
-    return result
+    shorter=shorten_polyhedral_word(cube,result,cancel)
+    chosen = min((result, shorter), key=lambda word: len(expand(word)))
+    return shorten_edge_bridges(cube, chosen, expand, cancel)
+
+
+def _edge_routes(cube, start, base, rows, factors, guard, cancel):
+    """Repair several oriented edges per exchange after the corners align."""
+    from solver.edge_colour_routes import sift_candidates
+    from solver.edge_exchanges import improve_leaves, prepared_exchanges
+    from solver.polyhedral import apply_word, inverse
+
+    geometry = cube.geometry
+    slots = tuple(s for piece in geometry.pieces if len(piece) == 2 for s in piece)
+    level = next(i for i, point in enumerate(base) if point in slots)
+    goal = tuple(range(len(start)))
+    priorities = [int(i in slots) for i in goal]
+    exchanges = prepared_exchanges(AlignedComet, expand, slots)
+    direct = simplify(tuple(move for word in factors[:level] for move in inverse_word(word, 2)), 2)
+    options = sift_candidates(cube, base[:level], rows[:level], expand, cancel,
+                              labelled=start, leaf_weight=10, diverse=True)
+
+    def observed(word):
+        return tuple(start[i] for i in inverse(apply_word(geometry, word)))
+
+    def rank(word):
+        labels = observed(word)
+        return len(expand(word)) + 10 * sum(labels[s] != s for s in slots)
+
+    candidates = sorted(dict.fromkeys((direct, *options)), key=rank)[:5]
+    finishes = []
+    for prefix in candidates:
+        guard()
+        labels = observed(prefix)
+        if any(labels[s] != s for s in base[:level]):
+            continue
+        preparation = improve_leaves(labels, goal, exchanges, guard, priorities, minimum=2)
+        current = tuple(labels[i] for i in inverse(apply_word(geometry, preparation)))
+        word = list(prefix + preparation)
+        for point, row in zip(base[level:], rows[level:]):
+            guard()
+            if current[point] == point:
+                continue
+            choice = next(((action, turns) for beta, action, turns in row if current[beta] == point), None)
+            if choice is None:
+                break
+            action, turns = choice
+            current = tuple(current[i] for i in action)
+            word.extend(inverse_word(turns, 2))
+        if current == goal:
+            finishes.append(simplify(word, 2))
+    return finishes
 
 
 def solve(cube,cancel=None,progress=None,seconds=45.):

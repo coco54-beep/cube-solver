@@ -8,7 +8,8 @@ import numpy as np
 
 from solver.mixup_344_shape import INVALID, ShapeSearchLimit, cut, tables
 from solver.mixup_group import load_group
-from solver.mixup_reduction import composite_counts, restore_composite_layout
+from solver.mixup_reduction import (composite_counts, geometry, greedy_geometry,
+                                    restore_composite_layout, restore_plus_layout)
 
 
 @lru_cache(maxsize=1)
@@ -47,6 +48,31 @@ def _rank_flat(shapes):
     incorrect = np.count_nonzero(counts[:, :size] != expected, axis=1)
     imbalance = np.count_nonzero(np.sort(counts[:, :size], axis=1) != distribution, axis=1)
     return imbalance + 4 * counts[:, -1], incorrect
+
+
+def restore_compatible_layout(source, prefix, flat, cancel=None):
+    """Try a different route from the observed shape before widening the flat search."""
+    if prefix and geometry(source.puzzle_kind).state_features(source.frames).bad:
+        deadline = monotonic() + 12.
+
+        def check():
+            if cancel and cancel():
+                raise InterruptedError()
+            if monotonic() >= deadline:
+                raise TimeoutError()
+            return False
+
+        try:
+            turns, alternate, _ = greedy_geometry(source, check, seconds=10.)
+            try:
+                layout, work, _ = restore_composite_layout(alternate, check)
+            except ValueError:
+                layout, work, _ = restore_plus_layout(alternate, check)
+            return turns + layout, work
+        except (ValueError, TimeoutError):
+            pass
+    layout, work, _ = recover_flat_layout(flat, cancel)
+    return prefix + layout, work
 
 
 def recover_flat_layout(cube, cancel=None, *, seconds=35.):

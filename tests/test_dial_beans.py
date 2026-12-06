@@ -115,6 +115,34 @@ def test_wrong_time_corner_twist_is_rejected_and_duplicate_numbers_are_rejected(
     with pytest.raises(ValueError):validate(cube)
 
 
+def test_time_machine_eight_turn_cycles_and_full_route():
+    from cube.polyhedral_scramble import scramble_length
+    from solver.polyhedral import apply_word, inverse_word
+    from solver.time_machine_finish import short_cycles
+
+    cube = PolyhedralPuzzle('time_machine', 2)
+    geometry = cube.geometry
+    roots = short_cycles()
+    assert roots
+    for base, word in roots:
+        action = apply_word(geometry, word)
+        slots = tuple(geometry.pieces[p][0] for p in base)
+        assert len(word) == 8 and all(slot >= 24 for slot in slots)
+        assert {i for i, j in enumerate(action) if i != j} == set(slots)
+        assert tuple(action[i] for i in slots) == slots[1:] + slots[:1]
+    scramble(cube, scramble_length(cube), 20261206)
+    entered = cube.entered()
+    original = tuple(entered.colors)
+    moves = solve(entered)
+    assert len(moves) < 410 and tuple(entered.colors) == original
+    for move in moves:
+        entered.apply_move(move)
+    assert entered.is_solved()
+    for move in inverse_word(moves, 12):
+        entered.apply_move(move)
+    assert tuple(entered.colors) == original
+
+
 def test_time_machine_outer_corner_faces_move_with_the_matching_centre_faces():
     cube=PolyhedralPuzzle('time_machine',2);g=cube.geometry
     # Outer surfaces are another exposed part of each corner, not extra

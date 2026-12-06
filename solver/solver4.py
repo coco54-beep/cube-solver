@@ -10,16 +10,17 @@
 """
 
 import time
+from itertools import groupby
 from typing import Dict, List
 
-from cube.appearance import ROTATIONS, transform_frame
+from cube.appearance import IDENTITY_FRAME, ROTATIONS, transform_frame
 from cube.cube4 import Cube4
 from cube.conversion import facelets_to_cubies
-from cube.coordinates import FACE_NORMALS, WHOLE_CUBE
+from cube.coordinates import FACE_NORMALS, TURNS, WHOLE_CUBE, coord_values
 from cube.notation import parse_move_str, suffix_for_count
 from solver.result import SolveResult, SolveStage
 from solver.reduction.center_solver import CenterSolveError, solve_centers, solve_centers_variant
-from solver.reduction.edge_pairing import pair_edges, edges_paired
+from solver.reduction.edge_pairing import SLOTS, pair_edges, edges_paired
 from solver.reduction.parity import apply_parity_fixes
 from solver.reduction.reduced_cube import build_reduced_facelets
 from solver.solver3 import solve_3x3
@@ -91,6 +92,16 @@ def _wing_perm_parity(cube) -> int:
     经验验证：外层转动恒为偶（位置偶置换），内层/宽层 90° 为奇，与
     _inner_parity 一致；且 OLL == 该奇偶 ^ 中心解内层奇偶（24/24）。
     """
+    # Manual colour entry assigns each wing's home to its current position.
+    # Recover its true identity from both sticker colours and directions.
+    from solver.nxn_orbits import orbits, parity, wing_permutation
+
+    positions, = orbits(4, 2)
+    try:
+        return parity(wing_permutation(cube, positions))
+    except ValueError:
+        # Legacy callers can use a custom palette and provide labelled wings.
+        pass
     home_of = {p: c.home for p, c in cube.cubies.items() if len(c.stickers) == 2}
     poss = sorted(home_of)
     idx = {p: i for i, p in enumerate(poss)}
@@ -135,6 +146,21 @@ _CENTER_SELECT_EXTRA = 10
 # candidates with the greedy reducer first and only beam-search the best few.
 _PAIR_BEAM_WIDTH = 96
 _PAIR_CANDIDATE_LIMIT = 10
+_LONG_SOLUTION = 66
+_EXTRA_PAIR_CANDIDATES = 17
+_WIDE_PAIR_BEAM = 160
+_WIDE_PAIR_CANDIDATES = 8
+_ROTATED_GOAL_MIN_STEPS = 60
+_ROTATED_GOAL_CANDIDATES = 10
+_ROTATED_GOAL_WIDTH = 40
+_CENTER_BRANCH_MIN_STEPS = 62
+_CENTER_BRANCH_CANDIDATES = 22
+_CENTER_BRANCH_SCOUT_WIDTH = 16
+_CENTER_BRANCH_FINAL_WIDTH = 62
+_CENTER_BRANCH_FINALISTS = 5
+_JOINT_CENTER_MIN_STEPS = 60
+_JOINT_CENTER_PAIR_WIDTH = 24
+_JOINT_CENTER_FINISHES = 4
 
 # 尾段配棱 beam 参数（贪心只在最后几根易局部最优，仅对最终赢家启用一次）。
 _PAIR_TAIL_WIDTH = 8
@@ -144,6 +170,11 @@ _PAIR_TAIL_MATCHED = 7
 # 只有候选解显著优于默认解（压缩步数差 >= 该值）才切换。
 _SELECT_MARGIN = 2
 
+# 额外搜索墙钟预算（秒）：基础降阶（贪心候选 + 初始束）必须跑完，
+# 之后的宽束配棱/中心分支超时后保留当前最优。手机比桌面慢 2~3 倍，
+# 固定计算量会让个别 seed 拖到 20s+；慢设备只是少做几轮额外搜索。
+_SEARCH_BUDGET = 2.0
+
 
 def _final_moves(moves, inner_turns):
     if inner_turns:
@@ -152,18 +183,60 @@ def _final_moves(moves, inner_turns):
     return _compress_moves(moves)
 
 
-def _rotated_center_routes(cube, cancel_event):
-    """Try the other two choices of opposite faces for the centre tables."""
+def _rotation_free_moves(moves):
+    """Shorten a full 4×4 word up to a rotation of its solved endpoint."""
+    from solver.solver_n import _axis_word, _compress, _turn_entry
+
+    turns = [_turn_entry(4, True, move) for move in moves]
+    if any(turn is None for turn in turns):
+        return moves
+    values = tuple(reversed(coord_values(4)))
+    layer_index = {layer: index for index, layer in enumerate(values)}
+    frame = IDENTITY_FRAME
+    output = []
+    for axis, block in groupby(turns, key=lambda turn: turn[0]):
+        counts = [0] * 4
+        for _, (layers, count, _) in block:
+            for layer in layers:
+                counts[layer_index[layer]] += count
+
+        # Subtract a uniform turn on all four layers and carry its inverse
+        # into the frame for the rest of the solution.
+        normal = frame[axis]
+        mapped_axis = next(i for i, component in enumerate(normal) if component)
+        sign = normal[mapped_axis]
+        amounts = counts if sign > 0 else [-count for count in reversed(counts)]
+        alternatives = [_axis_word(values, mapped_axis,
+                                   tuple((amount - sign * offset) % 4 for amount in amounts), True)
+                        for offset in range(4)]
+        offset, word = min(enumerate(alternatives), key=lambda option: len(option[1]))
+        output.extend(word)
+        inverse_rotation = TURNS['LDB'[axis]]
+        for _ in range(offset):
+            frame = tuple(transform_frame(frame, inverse_rotation(*basis)) for basis in IDENTITY_FRAME)
+    return _compress(output, 4, inner_turns=True)
+
+
+def _center_search_frame(cube, turn):
+    """Put another opposite face pair on the centre tables' U/D axis."""
     by_normal = {normal: face for face, normal in FACE_NORMALS.items()}
+    rotate = WHOLE_CUBE[turn]
+    work = cube.clone()
+    work.apply_move(turn)
+    for piece in work.cubies.values():
+        piece.home = rotate(*piece.home)
+    to_original = {by_normal[rotate(*normal)]: face for face, normal in FACE_NORMALS.items()}
+    to_original.update({face.lower(): original.lower() for face, original in tuple(to_original.items())})
+    return work, to_original
+
+
+def _rotated_center_routes(cube, cancel_event, deadline=None):
+    """Try the other two choices of opposite faces for the centre tables."""
     for turn in ('x', 'z'):
-        rotate = WHOLE_CUBE[turn]
-        work = cube.clone()
-        work.apply_move(turn)
-        for piece in work.cubies.values():
-            piece.home = rotate(*piece.home)
-        to_original = {by_normal[rotate(*normal)]: face for face, normal in FACE_NORMALS.items()}
-        to_original.update({face.lower(): original.lower() for face, original in tuple(to_original.items())})
+        work, to_original = _center_search_frame(cube, turn)
         for seed in range(1, 4):
+            if deadline is not None and time.perf_counter() >= deadline:
+                return
             try:
                 moves = solve_centers_variant(work, seed, cancel_event=cancel_event)
             except CenterSolveError:
@@ -173,19 +246,109 @@ def _rotated_center_routes(cube, cancel_event):
             yield [to_original[move[0]] + move[1:] for move in moves]
 
 
-def _select_reduction(cube, cancel_event=None, *, inner_turns=False):
-    """在若干条等价最优中心解中，选「中心 + 配棱 + parity」最短的一条，并缓存结果。
+def _rotated_center_goals(cube, cancel_event, deadline=None):
+    """Generate centre words for other legal orientations of a solved cube."""
+    for rotation in ROTATIONS:
+        if deadline is not None and time.perf_counter() >= deadline:
+            return
+        if rotation == IDENTITY_FRAME:
+            continue
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Centre search cancelled")
+        goal = cube.clone()
+        # The colour scheme is fixed, but any proper rotation is a solved
+        # orientation. Move only the centre goals in this scratch copy.
+        for piece in goal.cubies.values():
+            if len(piece.stickers) == 1:
+                piece.home = transform_frame(rotation, piece.home)
+        try:
+            choices = (solve_centers(goal, cancel_event=cancel_event),
+                       solve_centers_variant(goal, 1, cancel_event=cancel_event))
+        except CenterSolveError:
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Centre search cancelled")
+            continue
+        yield from choices
 
-    比较原配棱算法、尾段精搜和不同朝向的翼块交换。按降阶步数排序，
-    从最短候选开始求三阶收尾，找到一个有效的收尾就停止。
 
-    OLL parity 在配棱阶段不变、且由「状态固有奇偶 ^ 中心解内层奇偶」决定，
-    因此在展开每条中心解前就能低成本预判：OLL 为偶的解优先（无需 15 步 OLL
-    fix），OLL 为奇的解仅作兜底候选。配棱（含 PLL parity）仍以实际求解为准。
+def _centre_branch_words(cube, wing_parity, cancel_event, deadline=None):
+    """Explore other centre descents and one-wide-turn entrances to the tables."""
+    openings = ((), *((face + suffix,) for face in 'rludfb' for suffix in ('', "'", '2')))
+    for opening in openings:
+        entered = cube.clone()
+        entered.apply_moves(opening)
+        seeds = range(4) if opening else range(_CENTER_SELECT_EXTRA + 1, _CENTER_SELECT_EXTRA + 49)
+        for seed in seeds:
+            if deadline is not None and time.perf_counter() >= deadline:
+                return
+            if cancel_event is not None and cancel_event.is_set():
+                raise InterruptedError("Centre search cancelled")
+            try:
+                moves = solve_centers_variant(entered, seed, cancel_event=cancel_event)
+            except CenterSolveError:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Centre search cancelled")
+                break
+            word = opening + tuple(moves)
+            if _inner_parity(word) == wing_parity:
+                yield word
 
-    返回 (center_moves, edge_moves, parity_moves_flat, solve3_moves)。
+
+def _rank_center_words(cube, choices, limit):
+    """Shortlist centre routes that also leave more same-colour wings paired."""
+    ranked = {}
+    for moves in choices:
+        word = tuple(moves)
+        if word in ranked:
+            continue
+        after = cube.clone()
+        after.apply_moves(word)
+        pairs = sum(set(after.cubies[a].stickers.values()) == set(after.cubies[b].stickers.values())
+                    for a, b in SLOTS.values())
+        ranked[word] = len(_final_moves(word, True)) - 2 * pairs
+    return sorted(ranked, key=lambda word: (ranked[word], word))[:limit]
+
+
+def _joint_center_words(cube, wing_parity, cancel_event, deadline=None):
+    from solver.reduction.joint_centres import centre_words
+
+    if deadline is not None and time.perf_counter() >= deadline:
+        return ()
+    words = centre_words(cube, wing_parity, cancel_event)
+    for turn in ('x', 'z'):
+        if deadline is not None and time.perf_counter() >= deadline:
+            break
+        work, to_original = _center_search_frame(cube, turn)
+        for route in centre_words(work, wing_parity, cancel_event, limit=7):
+            words.append(tuple(to_original[move[0]] + move[1:] for move in route))
+    return tuple(dict.fromkeys(words))
+
+
+def _select_reduction(cube, cancel_event=None, *, inner_turns=False, time_budget=None):
+    """Select a reduction and a verified finish, spending extra search on long solves.
+
+    ``time_budget`` is a wall-clock cap (seconds) for the optional wide searches.
+    When it expires the best verified route found so far is kept; the mandatory
+    greedy reduction always runs so the puzzle stays solvable on slow devices.
     """
     from solver.reduction.rotated_pairing import pairing_routes
+
+    deadline = None  # optional refinement budget, armed after the base reduction
+
+    def _expired():
+        return deadline is not None and time.perf_counter() >= deadline
+
+    def _external_cancelled():
+        return cancel_event is not None and cancel_event.is_set()
+
+    class _BudgetCancel:
+        """Cancel view that also trips once the wall-clock budget is spent."""
+
+        def __init__(self, cancel):
+            self._cancel = cancel
+
+        def is_set(self):
+            return _expired() or (self._cancel is not None and self._cancel.is_set())
 
     def _finish_pairing(c2, center_moves, edge_moves):
         c3 = c2.clone()
@@ -208,15 +371,94 @@ def _select_reduction(cube, cancel_event=None, *, inner_turns=False):
                                 tail_max_nodes=_PAIR_TAIL_NODES, tail_matched=_PAIR_TAIL_MATCHED)
         return _finish_pairing(c2, center_moves, edge_moves)
 
+    attempted_pairings = set()
+
+    def paired_routes(sequences, width):
+        for sequence in sequences:
+            if _expired():
+                return
+            if _external_cancelled():
+                raise InterruptedError("4x4 search cancelled")
+            center_moves = list(sequence)
+            centered = cube.clone()
+            centered.apply_moves(center_moves)
+            try:
+                routes = pairing_routes(centered, _BudgetCancel(cancel_event), width=width,
+                                        short_exchanges=inner_turns, limit=4 if inner_turns else 1)
+                for edge_moves in routes:
+                    key = sequence, tuple(edge_moves)
+                    if key in attempted_pairings:
+                        continue
+                    attempted_pairings.add(key)
+                    try:
+                        route = _finish_pairing(centered, center_moves, edge_moves)
+                    except ValueError:
+                        if _external_cancelled():
+                            raise InterruptedError("4x4 search cancelled")
+                    else:
+                        yield route
+            except ValueError:
+                # pairing_routes reports the budget trip as a ValueError; keep
+                # whatever the caller already collected.
+                if _external_cancelled():
+                    raise InterruptedError("4x4 search cancelled")
+                return
+
+    endings = {}
+
+    def complete(routes, best=None, *, playback_cost=False):
+        remaining = _JOINT_CENTER_FINISHES if playback_cost else 1 if best is not None else 0
+        for _, cm, em, parity, reduced in sorted(routes, key=lambda route: route[0]):
+            if best is not None and _expired():
+                break
+            if _external_cancelled():
+                raise ValueError("3x3 stage cancelled")
+            facelets = build_reduced_facelets(reduced)
+            state = tuple(color for grid in facelets.values() for row in grid for color in row)
+            if state not in endings:
+                if best is not None and remaining == 0:
+                    break
+                res = solve_3x3(facelets, minimize=True)
+                endings[state] = list(res.moves) if res.success else None
+                remaining -= 1
+            suffix = endings[state]
+            if suffix is None:
+                continue
+            route = cm, em, parity, suffix
+            raw = cm + em + parity + suffix
+            if not inner_turns:
+                return len(_expand_moves(raw)), route
+            moves = _final_moves(raw, inner_turns)
+            if playback_cost:
+                moves = min(moves, _rotation_free_moves(moves), key=len)
+            if best is not None and len(moves) >= best[0]:
+                continue
+            replay = cube.clone()
+            _apply_moves(replay, moves)
+            if not replay.is_solved():
+                moves = _expand_moves(raw)
+                replay = cube.clone()
+                _apply_moves(replay, moves)
+            if replay.is_solved():
+                chosen = len(moves), route
+                if best is not None and chosen[0] >= best[0]:
+                    continue
+                if best is None:
+                    return chosen
+                best = chosen
+        return best
+
     base = _wing_perm_parity(cube)
     det_cm = solve_centers(cube, cancel_event=cancel_event)
-    candidates = [det_cm] + [
-        solve_centers_variant(cube, seed, cancel_event=cancel_event)
-        for seed in range(1, _CENTER_SELECT_EXTRA + 1)
-    ]
-    rotated_centres = list(_rotated_center_routes(cube, cancel_event)) if inner_turns else []
+    candidates = [det_cm]
+    for seed in range(1, _CENTER_SELECT_EXTRA + 1):
+        if _expired():
+            break
+        candidates.append(solve_centers_variant(cube, seed, cancel_event=cancel_event))
+    rotated_centres = list(_rotated_center_routes(cube, cancel_event, deadline)) if inner_turns else []
     # 若常规变体没覆盖 OLL 为偶，定向重滚一条（Phase A/B 均已 seeded，可跨越奇偶）。
-    if not any((base ^ _inner_parity(cm)) == 0 for cm in candidates + rotated_centres):
+    if (not any((base ^ _inner_parity(cm)) == 0 for cm in candidates + rotated_centres)
+            and not _expired()):
         cm = _find_center_solution_with_parity(
             cube, base, cancel_event=cancel_event,
             start=_CENTER_SELECT_EXTRA + 1,
@@ -232,6 +474,8 @@ def _select_reduction(cube, cancel_event=None, *, inner_turns=False):
     best = det
     greedy = {tuple(det_cm): det[0]}
     for cm in candidates[1:]:
+        if _expired():
+            break
         cand = _reduce(cm)
         greedy[tuple(cm)] = cand[0]
         if cand[0] < best[0]:
@@ -239,63 +483,92 @@ def _select_reduction(cube, cancel_event=None, *, inner_turns=False):
     if not (best[0] < det[0] - _SELECT_MARGIN):
         best = det
     pool = [det, best]
-    if _PAIR_TAIL_WIDTH > 0:
+    if _PAIR_TAIL_WIDTH > 0 and not _expired():
         # 尾段 beam 只对默认解与贪心最优解各重配对一次，结果加入竞争池；
         # 即使某条 beam 结果更差，贪心版本仍在池内兜底。
         pool.append(_reduce(det[1], tail=True))
-        if best is not det:
+        if best is not det and not _expired():
             pool.append(_reduce(best[1], tail=True))
     # The short commutators and rotated swaps can leave different parity.
     # Keep both pairing paths available for each distinct centre solution.
-    original_centres = set(map(tuple, candidates))
     sequences = list(dict.fromkeys(map(tuple, candidates + rotated_centres)))
     if inner_turns:
         # Rotated routes were not scored yet; rank them with the greedy reducer
         # (cheap) and only beam-search the most promising centre solutions.
         for sequence in sequences:
+            if _expired():
+                break
             if sequence not in greedy:
                 try:
                     greedy[sequence] = _reduce(list(sequence))[0]
                 except ValueError:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise
-        sequences = [sequence for sequence, _ in
-                     sorted(greedy.items(), key=lambda item: item[1])[:_PAIR_CANDIDATE_LIMIT]]
-    for sequence in sequences:
-        center_moves = list(sequence)
-        c2 = cube.clone()
-        c2.apply_moves(center_moves)
-        short_modes = (False,) if sequence in original_centres and not inner_turns else ()
-        if inner_turns:
-            short_modes += (True,)
-        for short in short_modes:
-            routes = pairing_routes(
-                c2, cancel_event, width=_PAIR_BEAM_WIDTH if inner_turns else 24,
-                short_exchanges=short, limit=4 if short else 1,
-            )
-            for edge_moves in routes:
-                try:
-                    pool.append(_finish_pairing(c2, center_moves, edge_moves))
-                except ValueError:
-                    if cancel_event is not None and cancel_event.is_set():
-                        raise
-
-    seen = set()
-    for _, cm, em, parity, reduced in sorted(pool, key=lambda route: route[0]):
-        if cancel_event is not None and cancel_event.is_set():
-            raise ValueError("3x3 stage cancelled")
-        facelets = build_reduced_facelets(reduced)
-        state = tuple(color for grid in facelets.values() for row in grid for color in row)
-        if state in seen:
-            continue
-        seen.add(state)
-        res = solve_3x3(facelets, minimize=True)
-        if res.success:
-            return cm, em, parity, list(res.moves)
+                    if _external_cancelled():
+                        raise InterruptedError("4x4 search cancelled")
+        sequences = sorted(greedy, key=greedy.get)[:_EXTRA_PAIR_CANDIDATES]
+    initial = sequences[:_PAIR_CANDIDATE_LIMIT] if inner_turns else sequences
+    pool.extend(paired_routes(initial, _PAIR_BEAM_WIDTH if inner_turns else 24))
+    solution = complete(pool)
+    if inner_turns:
+        # The greedy reduction above is mandatory; only the extra passes below
+        # are time-boxed. This keeps slow devices on the normal ~63-move route
+        # instead of collapsing to a much longer greedy one.
+        if time_budget is None:
+            budget = _SEARCH_BUDGET
+        elif float(time_budget) < 0:
+            budget = None
+        else:
+            budget = float(time_budget)
+        if budget is not None:
+            deadline = time.perf_counter() + max(0.0, budget)
+    if inner_turns and (solution is None or (not _expired() and solution[0] >= _LONG_SOLUTION)):
+        # Try the remaining ranked centre arrangements before spending time
+        # on a wider wing search. Keep each verified complete solution.
+        extra = sequences[_PAIR_CANDIDATE_LIMIT:]
+        extra_pool = list(paired_routes(extra, _PAIR_BEAM_WIDTH))
+        solution = complete(extra_pool, solution)
+        if (solution is None or solution[0] >= _LONG_SOLUTION) and not _expired():
+            scores = greedy.copy()
+            for cost, center_moves, _, _, _ in pool + extra_pool:
+                sequence = tuple(center_moves)
+                scores[sequence] = min(cost, scores[sequence])
+            ranked = sorted(sequences, key=scores.get)
+            solution = complete(paired_routes(ranked[:_WIDE_PAIR_CANDIDATES], _WIDE_PAIR_BEAM), solution)
+            if (solution is None or solution[0] >= 70) and not _expired():
+                tail = ranked[_WIDE_PAIR_CANDIDATES:]
+                solution = complete(paired_routes(tail, _WIDE_PAIR_BEAM), solution)
+        if (solution is None or solution[0] >= _ROTATED_GOAL_MIN_STEPS) and not _expired():
+            goals = _rank_center_words(cube, _rotated_center_goals(cube, cancel_event, deadline),
+                                       _ROTATED_GOAL_CANDIDATES)
+            solution = complete(paired_routes(goals, _ROTATED_GOAL_WIDTH), solution)
+    if (inner_turns and not _expired() and solution is not None
+            and solution[0] >= _CENTER_BRANCH_MIN_STEPS):
+        choices = _rank_center_words(cube, _centre_branch_words(cube, base, cancel_event, deadline),
+                                     _CENTER_BRANCH_CANDIDATES)
+        scout = list(paired_routes(choices, _CENTER_BRANCH_SCOUT_WIDTH))
+        shortlist = list(dict.fromkeys(tuple(cm) for _, cm, _, _, _ in sorted(scout, key=lambda route: route[0])))
+        deeper = paired_routes(shortlist[:_CENTER_BRANCH_FINALISTS], _CENTER_BRANCH_FINAL_WIDTH)
+        solution = complete(scout + list(deeper), solution)
+    if (inner_turns and not _expired() and solution is not None
+            and type(cube) is Cube4 and getattr(cube, 'appearance_kind', None) is None):
+        raw = [move for stage in solution[1] for move in stage]
+        compact = _final_moves(raw, True)
+        current = min(len(compact), len(_rotation_free_moves(compact)))
+        if current >= _JOINT_CENTER_MIN_STEPS and not _expired():
+            try:
+                choices = _joint_center_words(cube, base, _BudgetCancel(cancel_event), deadline)
+            except InterruptedError:
+                if _external_cancelled():
+                    raise
+                choices = ()
+            solution = complete(paired_routes(choices, _JOINT_CENTER_PAIR_WIDTH), (current, solution[1]),
+                                playback_cost=True)
+    if solution is not None:
+        return solution[1]
     raise ValueError("3x3 阶段失败")
 
 
-def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=False) -> SolveResult:
+def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=False,
+              time_budget=None) -> SolveResult:
     """求解一个 4x4 魔方（Cube4 实例），返回带分阶段的 SolveResult。
 
     支持 cancel_event（threading.Event，设置后中止求解并返回失败结果）与
@@ -325,7 +598,7 @@ def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=Fa
                 elapsed = int((time.perf_counter() - t0) * 1000)
                 return SolveResult(True, moves, 'solved', elapsed, len(moves), [])
         center_moves, edge_moves, parity_flat, solve3_moves = _select_reduction(
-            cube, cancel_event=cancel_event, inner_turns=inner_turns
+            cube, cancel_event=cancel_event, inner_turns=inner_turns, time_budget=time_budget
         )
     except InterruptedError as exc:
         return SolveResult(False, [], str(exc), int((time.perf_counter() - t0) * 1000), 0, [], 'cancelled')
@@ -363,6 +636,14 @@ def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=Fa
         replay = cube.clone()
         _apply_moves(replay, compact)
         all_moves = compact if replay.is_solved() else _expand_moves(all_moves)
+        if inner_turns and type(cube) is Cube4 and getattr(cube, 'appearance_kind', None) is None:
+            shorter = _rotation_free_moves(all_moves)
+            if len(shorter) < len(all_moves):
+                replay = cube.clone()
+                replay.apply_moves(shorter)
+                if replay.is_solved():
+                    all_moves = shorter
+                    stages = [SolveStage("optimized_4x4", "优化还原", shorter)]
     elapsed = int((time.perf_counter() - t0) * 1000)
     message = "solved" if ok else "求解结果未通过最终校验"
     return SolveResult(ok, all_moves, message, elapsed, len(all_moves), stages)

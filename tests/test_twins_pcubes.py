@@ -158,3 +158,34 @@ def test_reference_petal_routes_count_physical_turns():
     assert [len(row['slots']) for row in stages] == [24] * 5
     assert all(row['alternates'] for row in stages)
     assert sum(len(expand(Move(*m) for m in row['word'])) for row in stages) <= 79
+
+
+def test_disjoint_physical_turns_merge_without_changing_the_input():
+    from solver.twins_leaf_routes import shorten_physical_twins
+
+    cube = TwinsPCubesState()
+    before = cube.signature()
+    word = (Move(0, 0, 180.), Move(2, 0, 180.)) * 8
+    assert cube.clone().apply_moves(word).is_solved()
+    assert shorten_physical_twins(cube, word, None, 3.) == ()
+    assert cube.signature() == before
+
+
+def test_deep_twins_shortening_uses_only_the_entered_material():
+    from cube.copter_aligned import inverse_word
+    from services.solve_service import CancelToken, SolveService
+
+    source = scrambled(4, 100, jumble=True)
+    cube = TwinsPCubesState.from_observation(source.observation_data())
+    before = cube.signature()
+    assert not getattr(cube, 'history', ())
+    assert any(not cube.frame_aligned(home, frame) for home, frame in enumerate(cube.frames))
+    results = []
+    SolveService()._run(cube, results.append, None, CancelToken())
+    result, = results
+    assert result.success, result.message
+    assert 0 < result.move_count < 815
+    replay = cube.clone().apply_moves(result.moves)
+    assert replay.is_solved()
+    replay.apply_moves(inverse_word(result.moves))
+    assert replay.signature() == cube.signature() == before

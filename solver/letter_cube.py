@@ -74,6 +74,26 @@ def normalize(cube,cancel=None):
             result[home]=None
         return False
     if not fill(0,set()):raise ValueError('cuboid.identity_unreachable')
+    attached = defaultdict(list)
+    free_positions = {cells[p][0]: p for p in free_targets}
+    for piece in free_targets:
+        position = transform(result[piece], cells[piece][0])
+        anchor = tuple(max(-2, min(2, v)) for v in position)
+        attached[anchor].append((piece, position))
+
+    def fit(pos, home, frame):
+        # The core turn sequence carries these pieces along without changing
+        # their pose relative to this anchor.
+        reverse = tuple(zip(*frame))
+        exact = same_face = 0
+        for piece, position in attached[pos]:
+            local_position = transform(reverse, position)
+            exact += free_positions[local_position] == piece
+            side = next(a for a, value in enumerate(local_position) if abs(value) == 4)
+            same_face += local_position[side] == cells[piece][0][side]
+        aligned = frame == global_frame and transform(frame,cells[home][0]) == pos
+        return exact, same_face, aligned
+
     def local(point):return tuple(sum(point[a]*global_frame[j][a] for a in range(3)) for j in range(3))
     def odd(values):return sum(a>b for i,a in enumerate(values) for b in values[i+1:])&1
     def assignments(face_rows,modulus):
@@ -112,27 +132,31 @@ def normalize(cube,cancel=None):
                 orientation=normals.index(transform(frame,preferred))
                 sequence=[demand_ids[v] for v in sorted(extension_demands(kind,cells[home][0]),
                                                        key=lambda v:local(transform(frame,v)))]
-                options[slot].append((index[home],orientation,home,frame,sequence))
+                options[slot].append((index[home],orientation,home,frame,sequence,fit(pos,home,frame)))
         @lru_cache(maxsize=None)
         def chosen_demands(mask):return sum(home_masks[i] for i in range(len(homes)) if mask>>i&1)
-        states={(0,0,0,0):()}
-        for slot,items in enumerate(options):
+        states={(0,0,0,0):((0,0,0),())}
+        for items in options:
             if cancel and cancel():raise InterruptedError()
             following={}
-            for (mask,total,parity,anchor_parity),chosen in states.items():
-                for i,orientation,home,frame,sequence in items:
+            for (mask,total,parity,anchor_parity),(score,chosen) in states.items():
+                for i,orientation,home,frame,sequence,weight in items:
                     if mask>>i&1:continue
                     crossings=sum((chosen_demands(mask)>>(v+1)).bit_count() for v in sequence)+odd(sequence)
                     key=(mask|1<<i,(total+orientation)%modulus,
                          parity^((mask>>(i+1)).bit_count()&1),anchor_parity^(crossings&1))
-                    following.setdefault(key,chosen+((home,frame),))
+                    combined = tuple(a+b for a,b in zip(score,weight))
+                    if key not in following or combined > following[key][0]:
+                        following[key] = combined, chosen+((home,frame),)
             states=following
         return {(parity,anchor):states[(2**len(homes)-1,0,parity,anchor)] for parity in (0,1) for anchor in (0,1)
                 if (2**len(homes)-1,0,parity,anchor) in states},free_parity
     corners,cp=assignments(CORNER_FACES,3);edges,ep=assignments(EDGE_FACES,2)
-    choice=next(((c,e) for c in corners for e in edges if c[0]==e[0] and c[1]^e[1]==cp^ep),None)
-    if choice is None:raise ValueError('cuboid.identity_unreachable')
-    for home,frame in corners[choice[0]]+edges[choice[1]]:result[home]=frame
+    choices = [(corner,edge) for c,corner in corners.items() for e,edge in edges.items()
+               if c[0]==e[0] and c[1]^e[1]==cp^ep]
+    if not choices:raise ValueError('cuboid.identity_unreachable')
+    corner,edge = max(choices,key=lambda pair: tuple(a+b for a,b in zip(pair[0][0],pair[1][0])))
+    for home,frame in corner[1]+edge[1]:result[home]=frame
     result[at[(0,0,0)]]=IDENTITY
     # The position and the two/three actual coloured normals identify each
     # free extension; repeated unordered colour sets alone do not.
@@ -156,18 +180,16 @@ def extension_chain(kind):
     return adapter,panels,data
 
 
-def solve_extensions(cube,cancel=None,progress=None):
+def solve_extensions(kind,state,cancel=None):
     from solver.polyhedral import compose,inverse,inverse_word
     from solver.cuboid_extensions import expand
-    from solver.cuboid_extended import _extension_state
-    adapter,panels,data=extension_chain(cube.puzzle_kind)
-    state=_extension_state(cube);word=[]
-    for level,(point,row) in enumerate(zip(data['base'],data['transversals'])):
+    adapter,_,data=extension_chain(kind)
+    word=[]
+    for point,row in zip(data['base'],data['transversals']):
         if cancel and cancel():raise InterruptedError()
         record=row.get(str(state[point]))
         if record is None:raise ValueError('cuboid.identity_unreachable')
         state=compose(state,inverse(tuple(record['permutation'])))
         word.extend(inverse_word(tuple(Move(*m) for m in record['word']),adapter.geometry.spec.turn_order))
-        if progress:progress(level+1,len(data['base']))
     if state!=tuple(range(len(state))):raise ValueError('cuboid.identity_unreachable')
-    return expand(cube.puzzle_kind,word)
+    return expand(kind,word)

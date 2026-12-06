@@ -3,7 +3,7 @@
 from collections import defaultdict, deque
 from functools import lru_cache
 from heapq import nsmallest
-from operator import itemgetter
+from operator import eq, itemgetter
 
 from cube.appearance import ROTATIONS, transform_frame
 from cube.coordinates import FACE_NORMALS
@@ -29,9 +29,9 @@ def _inverse(turn):
     return turn // 4 * 4 + (-turn) % 4
 
 
-def _join(prefix, suffix):
-    moves = bytearray(prefix)
-    for turn in suffix:
+def _compress(word):
+    moves = bytearray()
+    for turn in word:
         layer = turn // 4
         if moves and moves[-1] // 4 == layer:
             amount = (moves.pop() + turn) % 4
@@ -40,6 +40,22 @@ def _join(prefix, suffix):
         else:
             moves.append(turn)
     return bytes(moves)
+
+
+def _join(prefix, suffix):
+    """Concatenate reduced words, cancelling only at their shared boundary."""
+    end, start = len(prefix), 0
+    while end and start < len(suffix):
+        left, right = prefix[end - 1], suffix[start]
+        layer = left & ~3
+        if layer != right & ~3:
+            break
+        end -= 1
+        start += 1
+        amount = (left + right) & 3
+        if amount:
+            return prefix[:end] + bytes((layer + amount,)) + suffix[start:]
+    return prefix[:end] + suffix[start:]
 
 
 @lru_cache(maxsize=1)
@@ -83,12 +99,13 @@ def _exchanges():
                     mapped = bytes(pushback[permutation[i]] for i in pullback)
                     queue.append((shifted, bytes((back,)) + setup, mapped))
 
-    return {pair: tuple(nsmallest(5, options.items(), key=lambda item: len(item[1])))
+    return {pair: tuple((itemgetter(*permutation), _compress(route))
+                        for permutation, route in nsmallest(5, options.items(), key=lambda item: len(item[1])))
             for pair, options in catalogue.items()}
 
 
 def _paired(wings):
-    return sum(a == b for a, b in zip(_FIRST(wings), _SECOND(wings)))
+    return sum(map(eq, _FIRST(wings), _SECOND(wings)))
 
 
 @lru_cache(maxsize=1)
@@ -127,7 +144,8 @@ def _short_exchanges():
         if not new_pairs:
             continue
         index = len(formulas)
-        formulas.append((itemgetter(*_FIRST(effect)), itemgetter(*_SECOND(effect)), effect, word))
+        formulas.append((itemgetter(*_FIRST(effect)), itemgetter(*_SECOND(effect)),
+                         itemgetter(*effect), _compress(word)))
         for pair in new_pairs:
             by_pair[pair].append(index)
     return formulas, by_pair
@@ -165,13 +183,13 @@ def pairing_routes(cube, cancel_event=None, width=24, *, short_exchanges=False, 
                              for index in by_pair.get(tuple(group), ())}
                 for index in sorted(reachable):
                     first, second, permutation, turns = formulas[index]
-                    count = sum(a == b for a, b in zip(first(wings), second(wings)))
+                    count = sum(map(eq, first(wings), second(wings)))
                     if count <= paired:
                         continue
                     route = _join(word, turns)
                     if len(route) >= cutoff:
                         continue
-                    child = bytes(wings[i] for i in permutation)
+                    child = bytes(permutation(wings))
                     previous = candidates.get(child)
                     if previous is None or len(route) < len(previous[0]):
                         candidates[child] = route, count
@@ -185,7 +203,7 @@ def pairing_routes(cube, cancel_event=None, width=24, *, short_exchanges=False, 
                 swaps.add(tuple(sorted((wing, partner))))
             for pair in sorted(swaps):
                 for permutation, turns in exchanges.get(pair, ()):
-                    child = bytes(wings[i] for i in permutation)
+                    child = bytes(permutation(wings))
                     count = _paired(child)
                     if count <= paired:
                         continue

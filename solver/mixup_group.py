@@ -47,6 +47,16 @@ def compact(moves):
     return tuple(result)
 
 
+def lift_middle_turn(move, size):
+    """Map a three-layer turn onto a model with a split middle layer."""
+    spans = ((0,), tuple(range(1, size - 1)), (size - 1,))
+    sources = getattr(move, 'layers', ()) or (move.layer,)
+    layers = tuple(layer for source in sources for layer in spans[source])
+    if len(layers) == 1:
+        return Move(move.axis, layers[0], move.amount)
+    return MixupSliceMove(move.axis, layers[0], move.amount, layers)
+
+
 def shorten_shape_word(cube, moves, cancel=None, seconds=.5):
     """Replace detours with a legal turn to an identical full piece pose."""
     word = compact(moves)
@@ -371,10 +381,7 @@ class GeometryGroup:
         from collections import deque
         coarse=load_group('mixup_plus_333');_,tree=coarse.inner_cycles(cancel)
         seed=next(word for parent,word in tree.values() if parent is None)
-        mapped=[]
-        for move in seed:
-            layers=(0,) if move.layer==0 else (3,) if move.layer==2 else (1,2)
-            mapped.append(Move(move.axis,layers[0],move.amount) if len(layers)==1 else MixupSliceMove(move.axis,1,move.amount,layers))
+        mapped = tuple(lift_middle_turn(move, 4) for move in seed)
         frames=(0,)*len(self.model.cube.solids);fs=self.model.describe(frames)[0]
         for move in mapped:
             frames,fs=self.model.apply(frames,fs,move)
@@ -462,12 +469,20 @@ class GeometryGroup:
                 if fat is None:continue
                 for a in atoms:
                     if a in inner:desired[a]=colours[fat]
-            word=self.inner_pattern_word(colours,desired,cancel)
-            work=cube.clone()
-            for move in word:
-                if cancel and cancel():raise InterruptedError()
-                work.apply_move(move)
-            return word,work,ready(work) if ready is not None else None
+            from solver.mixup_inner_routes import inner_pairing_words
+
+            failure = None
+            for word in inner_pairing_words(self, colours, desired, cancel):
+                work = cube.clone()
+                try:
+                    for move in word:
+                        if cancel and cancel():
+                            raise InterruptedError()
+                        work.apply_move(move)
+                    return word, work, ready(work) if ready is not None else None
+                except ValueError as error:
+                    failure = error
+            raise failure if failure is not None else ValueError('mixup.shape_limit')
         begun=monotonic();seen={};nodes=0;costs={}
         def cost(level,beta):
             k=level,beta

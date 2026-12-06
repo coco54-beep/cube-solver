@@ -133,6 +133,10 @@ class GhostCube(MastermorphixCube):
     def solved(cls, palette=('MIRROR',), n=3):
         return cls(n=n)
 
+    @property
+    def supports_inner_bands(self):
+        return self.n == 4
+
     def clone(self):
         result = type(self)({p: piece.clone() for p, piece in self.cubies.items()}, n=self.n, phases=self.phases)
         result._solving = self._solving

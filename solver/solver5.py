@@ -183,6 +183,47 @@ def _reduce_edges_escalate(work, cancel_event, progress_callback, deadline: floa
     return None
 
 
+def _moves_in_input_frame(tokens, turn):
+    """Express a rotated ordinary 5×5 solution in the user's starting frame."""
+    from cube.coordinates import FACE_AXIS_SIGN, FACE_NORMALS, WHOLE_CUBE
+    from cube.ghost import band_token, custom_move
+    from cube.middle_slice import slice_turns
+    from cube.notation import parse_move_full, suffix_for_count
+
+    rotation = WHOLE_CUBE[turn]
+    original = {rotation(*normal): face for face, normal in FACE_NORMALS.items()}
+    faces = {face: original[normal] for face, normal in FACE_NORMALS.items()}
+    axes = [FACE_AXIS_SIGN[faces[face]] for face in 'RUF']
+    for token in tokens:
+        if token.startswith('@B'):
+            _, (axis, layers), angle = custom_move(token)
+            original_axis, sign = axes[axis]
+            yield band_token(original_axis, tuple(sign * layer for layer in layers), sign * angle)
+        elif token[0] in 'MES':
+            axis, count = slice_turns(token)
+            original_axis, sign = axes['xyz'.index(axis)]
+            yield 'MES'[original_axis] + suffix_for_count((sign * count) % 4)
+        else:
+            face, width, count = parse_move_full(token)
+            yield (str(width) if width > 1 else '') + faces[face] + suffix_for_count(count)
+
+
+def _rotated_orbit_route(cube, turn, cancel_event):
+    from solver.solver_n import solve_nxn
+
+    work = cube.clone()
+    work.apply_move(turn)
+    result = solve_nxn(work, cancel_event, direct_inner_turns=True)
+    if result.success:
+        result.moves = list(_moves_in_input_frame(result.moves, turn))
+        for stage in result.stages:
+            stage.moves = list(_moves_in_input_frame(stage.moves, turn))
+    return result
+
+
+_CENTRE_GUIDED_MIN_LENGTH = 165
+
+
 def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None, *, inner_turns=False) -> SolveResult:
     started=time.perf_counter()
     def cancelled():
@@ -210,10 +251,11 @@ def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None, *, inner_t
         _emit(progress_callback,label='solver.continuing',progress=0.)
     from solver.solver_n import _compress, solve_nxn
 
-    def solve_by_orbits(direct):
+    def solve_by_orbits(direct, *, guide_wings=False):
         try:
-            return solve_nxn(cube, cancel_event, progress_callback if not baseline.success else None,
-                             direct_inner_turns=direct)
+            callback = progress_callback if not baseline.success and not guide_wings else None
+            return solve_nxn(cube, cancel_event, callback,
+                             direct_inner_turns=direct, guide_five_wings=guide_wings)
         except Exception as exc:
             return SolveResult(False, [], str(exc), 0, 0, [])
 
@@ -222,14 +264,33 @@ def solve_5x5(cube: Cube5, cancel_event=None, progress_callback=None, *, inner_t
         candidate = solve_by_orbits(False)
     if cancelled():return finish(SolveResult(False,[],'nxn.cancelled',0,0,[]))
     plans = []
-    for result in (baseline, candidate):
+
+    def consider(result):
         if not result.success:
-            continue
+            return
         if inner_turns:
             compact = _compress(result.moves, 5, inner_turns=True)
             if len(compact) < len(result.moves):
                 plans.append((compact, result))
         plans.append((result.moves, result))
+
+    consider(baseline)
+    consider(candidate)
+    if inner_turns and plans:
+        # Recheck the complete step count after each frame. A route in the
+        # 170–174 range can still lose many more turns in the other frame.
+        for turn in ('x', 'z'):
+            if min(len(word) for word, _ in plans) < 170:
+                break
+            if cancelled():
+                return finish(SolveResult(False, [], 'nxn.cancelled', 0, 0, []))
+            _emit(progress_callback, label='solver.continuing', progress=.98)
+            consider(_rotated_orbit_route(cube, turn, cancel_event))
+        if min(len(word) for word, _ in plans) >= _CENTRE_GUIDED_MIN_LENGTH:
+            if cancelled():
+                return finish(SolveResult(False, [], 'nxn.cancelled', 0, 0, []))
+            _emit(progress_callback, label='solver.continuing', progress=.98)
+            consider(solve_by_orbits(True, guide_wings=True))
     for moves, result in sorted(plans, key=lambda plan: len(plan[0])):
         replay=cube.clone()
         try:

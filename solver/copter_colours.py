@@ -9,7 +9,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 import json,zlib
-from cube.copter_aligned import AlignedCopter,generators,source_key
+from cube.copter_aligned import AlignedCopter,expand,generators,source_key
 from cube.polyhedral import Move,dot,cross
 from solver.polyhedral import simplify,inverse_word,_parity
 from solver.lattice_data import geometry_key
@@ -94,6 +94,10 @@ def solve(colors,cancel=None,progress=None):
         if progress and nodes%128==0:progress(-1,0)
     if found is None:raise ValueError('The entered puzzle is not a legal state')
     result=simplify(tuple(move for word in found for move in inverse_word(word,2)),2)
+    from solver.edge_colour_routes import sift_candidates
+
+    plans=sift_candidates(cube,base,rows,expand,cancel)
+    result=min((result,*plans),key=lambda word:len(expand(word)))
     replay=cube.entered()
     for move in result:
         if cancel and cancel():raise InterruptedError()

@@ -1,4 +1,4 @@
-"""History and verified state solutions for rigid cube bandages."""
+"""Verified state solutions for rigid cube bandages."""
 
 from cube.bandaged_cube import BandagedCube
 
@@ -8,27 +8,43 @@ def solve_bandaged_cube(cube, cancelled=None):
         raise TypeError('Expected a bandaged cube')
     if cancelled is not None and cancelled():
         raise InterruptedError()
-    moves = cube.solution_from_history()
-    if not moves and not cube.is_solved() and cube.puzzle_kind=='fused_cube':
-        from solver.bandaged_state import solve_fused
-        moves=solve_fused(cube,cancelled)
-    elif not moves and not cube.is_solved() and cube.puzzle_kind in (
-            'burr_cube','ai_cube','two_bar_cube','bandaged_c','bicube'):
-        from solver.bandaged_reduction import solve_bandage_reduction
-        # A 3x3's fixed centre colours determine its global holding. The
-        # layout graph is expressed in that canonical frame; undoing the
-        # holding uses legal whole-cube turns, never an unconstrained face.
-        if cube.n == 3:
-            from solver.bandaged_state import canonical_three
-            work,prefix=canonical_three(cube,cancelled)
-            moves=list(prefix)+solve_bandage_reduction(work,cancelled)
-        else:
-            moves=solve_bandage_reduction(cube,cancelled)
+    if cube.is_solved():
+        return ()
+    from solver.bandaged_routes import short_state_route, shorten_grid_path
+    from solver.bandaged_reduction import solve_bandage_reduction
+    from solver.bandaged_state import canonical_three, solve_fused
+
+    try:
+        work, prefix = canonical_three(cube, cancelled) if cube.n == 3 else (cube, ())
+        moves = short_state_route(work, cancelled)
+        if moves is None:
+            moves = (solve_fused(work, cancelled) if cube.puzzle_kind == 'fused_cube'
+                     else solve_bandage_reduction(work, cancelled))
+        moves = shorten_grid_path(work, moves, cancelled)
+        if prefix:
+            moves = _restore_grip(moves, prefix)
+    except ValueError:
+        # Saved sessions can contain legal custom bands outside the table.
+        moves = cube.solution_from_history()
+        if not moves:
+            raise
     if not moves and not cube.is_solved():
         raise ValueError('bandage.state_unreachable')
     # Merge adjacent turns of the same face before the final verification.
     try:
         combined=_combine_bandaged(moves)
+        if cube.n == 4:
+            from solver.solver_n import _compress
+
+            compact = _compress(combined, 4, inner_turns=True)
+            native = cube.clone()
+            try:
+                native.apply_moves(compact)
+            except ValueError:
+                pass
+            else:
+                if len(compact) < len(combined) and native.is_solved():
+                    combined = compact
         trial=cube.clone();trial.history=[]
         trial.apply_moves(combined)
         if trial.is_solved():moves=combined
@@ -48,6 +64,26 @@ def solve_bandaged_cube(cube, cancelled=None):
     if not replay.is_solved():
         raise ValueError('bandage.search_replay')
     return moves
+
+
+def _restore_grip(word, prefix):
+    """Conjugate face turns back to the input's original holding."""
+    from cube.appearance import IDENTITY_FRAME, transform_frame
+    from cube.coordinates import FACE_NORMALS, WHOLE_CUBE
+    from cube.notation import parse_move_full, suffix_for_count
+
+    frame = IDENTITY_FRAME
+    for turn in prefix:
+        frame = tuple(WHOLE_CUBE[turn](*axis) for axis in frame)
+    inverse = tuple(zip(*frame))
+    faces = {normal: face for face, normal in FACE_NORMALS.items()}
+    result = []
+    for token in word:
+        face, layers, amount = parse_move_full(token)
+        side = faces[transform_frame(inverse, FACE_NORMALS[face])]
+        result.append((str(layers) if layers > 1 else '') + side + suffix_for_count(amount))
+    return tuple(result)
+
 
 def _combine_bandaged(moves):
     from cube.notation import parse_move_full, suffix_for_count

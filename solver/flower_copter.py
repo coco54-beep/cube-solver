@@ -6,6 +6,33 @@ from functools import lru_cache
 
 
 class FlowerColourSolver(MaterialSolver):
+    deeper_routes = True
+
+    @lru_cache(maxsize=2)
+    def _isolated_turns(self, slots):
+        from solver.edge_exchanges import prepared_exchanges
+
+        cube = self.aligned()
+        geometry = cube.geometry
+        leaves = tuple(sorted(slot for row in self.data()['leaf_stages'] for slot in row['slots']))
+        destinations, pulls, costs, words = prepared_exchanges(self.aligned, self.expand, leaves)
+        target = set(slots)
+        roots = []
+        for dst, src, cost, word in zip(destinations, pulls, costs, words):
+            if cost > 4:
+                break
+            action = {int(origin): int(end) for origin, end in zip(src, dst) if origin != end}
+            if len(action) != 3 or not action.keys() <= target:
+                continue
+            a = min(action)
+            b, c = action[a], action[action[a]]
+            roots.append((tuple(geometry.stickers[s].piece for s in (a, b, c)), word))
+        return tuple(roots)
+
+    def extra_leaf_roots(self, slots, guard):
+        guard()
+        return self._isolated_turns(slots)
+
     @lru_cache(maxsize=1)
     def local_patterns(self):
         from cube.flower_copter import frame_action,transform_mask
@@ -23,7 +50,8 @@ class FlowerColourSolver(MaterialSolver):
 
 
 _profile=FlowerColourSolver(FlowerCopterCube,AlignedFlowerCopter,generators,source_key,expand,observed_colors,
-                        'flower_copter_colour_group.bin',complete_group=False)
+                        'flower_copter_colour_group.bin',complete_group=False,
+                        physical_leaf_costs=True,short_routes=True)
 ASSET=_profile.asset
 validate=_profile.validate
 solve_colours=_profile.solve_colours

@@ -123,7 +123,7 @@ def shorten_pentahedron(cube,word,cancel=None):
 
 def improve_pentahedron(cube, word, cancel=None, progress=None):
     """Compare a fixed set of legal reductions from the entered state."""
-    from solver.drum_prism import solve_drum_prism
+    from solver.drum_prism import colour_route, solve_drum_prism
     from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
     from solver.polyhedral_optimize import _atoms
     from solver.solution_loops import _replay_solved
@@ -138,6 +138,18 @@ def improve_pentahedron(cube, word, cancel=None, progress=None):
     kind, n = cube.puzzle_kind, cube.n
     certified = {axes for axes, _ in _turn_rotations(kind, n)}
 
+    def compare_assignments(entered, axes_back):
+        nonlocal best
+        for width, penalty in ((10, 0), (16, 6), (24, 16)):
+            candidate = colour_route(entered, cancel, width=width, penalty=penalty)
+            if candidate is None or len(candidate) > len(best) + 30:
+                continue
+            if axes_back is not None:
+                candidate = tuple(Move(axes_back[m.axis], m.layer, m.amount) for m in candidate)
+            candidate = shorten_pentahedron(cube, candidate, cancel)
+            if len(candidate) < len(best) and _replay_solved(cube, candidate, cancel):
+                best = candidate
+
     def complete(entered):
         _check(cancel)
         try:
@@ -148,6 +160,7 @@ def improve_pentahedron(cube, word, cancel=None, progress=None):
 
     if progress:
         progress(-1, -1)
+    compare_assignments(cube, None)
     for axes, _, slots in _slot_rotations(kind, n):
         if axes not in certified:
             continue
@@ -156,9 +169,10 @@ def improve_pentahedron(cube, word, cancel=None, progress=None):
         for i, j in enumerate(slots):
             entered.colors[j] = colour_map[cube.colors[i]]
         rotated = complete(entered)
+        original_axes = {new: old for old, new in enumerate(axes)}
         if rotated is not None and len(rotated) < len(best):
-            original_axes = {new: old for old, new in enumerate(axes)}
             best = tuple(Move(original_axes[m.axis], m.layer, m.amount) for m in rotated)
+        compare_assignments(entered, original_axes)
 
     def consider(prefix, entered):
         nonlocal best

@@ -7,7 +7,8 @@ from candidate_puzzles import BY_KIND
 
 
 def entry_screen(kind):
-    if kind=='helicopter_14':return 'EdgeJumblingInputScreen'
+    if kind in ('helicopter', 'helicopter_14', 'rua', 'clover', 'mf8_bauhinia_minx'):
+        return 'EdgeJumblingInputScreen'
     entry=BY_KIND.get(kind)
     if entry is None:return None
     return {

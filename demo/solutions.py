@@ -1,7 +1,7 @@
 """Independent scramble examples and verified, state-specific solution lessons."""
 import random
 
-from demo.cases import TEACHING_COLORS, inverse_move_str
+from demo.cases import MATCH_EXAMPLE, TEACHING_COLORS, inverse_move_str, move_count_text
 from demo.irregular_cases import text
 
 
@@ -131,7 +131,7 @@ def verified_solution_lessons(initial,result):
         replay.apply_move(move)
     if not replay.is_solved():
         raise ValueError('The demonstration solution did not restore its starting state')
-    stages=[s for s in result.stages if s.moves]
+    stages=[s for s in (result.teaching_stages or result.stages) if s.moves]
     from candidate_puzzles import BY_KIND
     if not stages and getattr(initial,'puzzle_kind',None) in BY_KIND:
         from demo.expanded_checkpoints import stages as original_stages
@@ -144,18 +144,12 @@ def verified_solution_lessons(initial,result):
         phases_verified=bool(stages) and phase_replay.is_solved()
     except (ValueError,KeyError):
         phases_verified=False
-    # A pedagogical phase path may be slightly longer than the solver's
-    # compacted word. Use it only after independently verifying the whole path.
-    complete_moves=phase_moves if phases_verified else result.moves
+    complete_moves=phase_moves if phases_verified and not result.teaching_stages else result.moves
     def example(name,cube,moves):
         return {'name':name,'initial':cube.clone(),'moves':tuple(moves),
-                'text':text(f'共 {len(moves)} 步，当前动作显示在播放进度中。',
-                            f'{len(moves)} moves. The playback progress shows the current move.'),
-                'tip':text('先把实物摆成与起始模型相同的方向和块排列，再逐步跟随；其他打乱应使用“按我的录入还原”。',
-                           'Match the model orientation and starting pieces before following it. Use your entered state for a different scramble.')}
+                'text':move_count_text(len(moves)), 'tip':dict(MATCH_EXAMPLE)}
     complete={'title':text('完整还原：从真实打乱到还原','Complete restoration of a real scramble'),
-              'desc':text('本演示先独立生成合法打乱，再根据块状态求解。按右箭头执行一步，左箭头撤回一步；可旋转模型核对实物。',
-                          'A legal scramble is generated first and solved from its piece state. Right executes a move, left undoes it; rotate the model to check your puzzle.'),
+              'desc':text('从一组独立打乱开始，按块的状态逐步还原。','Restore a puzzle from an independently scrambled state.'),
               'cases':[example(text('完整还原过程','Complete solution'),initial,complete_moves)]}
     lessons=[complete]
     if phases_verified:
@@ -187,8 +181,8 @@ def verified_solution_lessons(initial,result):
                               'Align the middle edge with its two wings, then continue with three-layer restoration.'),
             }
             lessons.append({'title':title,
-                            'desc':getattr(stage,'teaching_description',None) or descriptions.get(stage.name,text('从完整演示中该阶段的真实状态开始。此段完成后继续后续阶段，不要求每段都恢复整只魔方。',
-                                                                   'This phase starts at its real state in the complete solution. Continue to the next phase after finishing it.')),
+                            'desc':getattr(stage,'teaching_description',None) or descriptions.get(stage.name,text('从该阶段的起始状态开始。完成后继续下一阶段。',
+                                                                   'Start at the setup for this phase. Continue to the next phase after finishing it.')),
                             'cases':[example(title,work,stage.moves)]})
             for move in stage.moves:
                 work.apply_move(move)

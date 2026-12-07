@@ -577,6 +577,7 @@ def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=Fa
     t0 = time.perf_counter()
     work = cube.clone()
     stages: List[SolveStage] = []
+    teaching_stages: List[SolveStage] = []
     all_moves: List[str] = []
 
     def _report(stage_name: str, stage_moves: List[str]) -> None:
@@ -643,10 +644,12 @@ def solve_4x4(cube, cancel_event=None, progress_callback=None, *, inner_turns=Fa
                 replay.apply_moves(shorter)
                 if replay.is_solved():
                     all_moves = shorter
+                    teaching_stages = stages
                     stages = [SolveStage("optimized_4x4", "优化还原", shorter)]
     elapsed = int((time.perf_counter() - t0) * 1000)
     message = "solved" if ok else "求解结果未通过最终校验"
-    return SolveResult(ok, all_moves, message, elapsed, len(all_moves), stages)
+    return SolveResult(ok, all_moves, message, elapsed, len(all_moves), stages,
+                       teaching_stages=teaching_stages)
 
 
 def _rebuild_center_homes(cubies, color_to_face=None) -> None:

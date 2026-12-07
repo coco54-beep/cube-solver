@@ -14,6 +14,16 @@ from cube.notation import parse_move_full, parse_suffix, suffix_for_count
 # Match the hold described throughout the ordinary-cube tutorials.
 TEACHING_COLORS = {'U':'Y', 'D':'W', 'F':'B', 'B':'G', 'R':'R', 'L':'O'}
 
+MATCH_EXAMPLE = {
+    'zh': '先将实物摆成示例的方向和块位，再逐步操作。',
+    'en': 'Match the example’s starting grip and piece positions before following the moves.',
+    'ja': '実物の向きとピースの位置を見本に合わせてから、手順を進めます。',
+}
+
+
+def move_count_text(count):
+    return {'zh': f'共 {count} 个动作', 'en': f'{count} moves', 'ja': f'全 {count} 手'}
+
 
 def localized(value, lang=None):
     """把案例文本按当前（或指定）语言翻译；moves 等非文本原样返回。"""

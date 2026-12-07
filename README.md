@@ -4,9 +4,15 @@
 
 [Windows and Android downloads](https://github.com/coco54-beep/cube-solver/releases/latest) · [中文技术说明](README.zh-CN.md) · [日本語](README.ja.md) · [Source code](https://github.com/coco54-beep/cube-solver)
 
-## Source updates after 1.2.43
+## 1.2.44 update
 
-These changes are on `main`. The desktop results below are from independently entered positions with full solution replay.
+- **Consistent demonstrations.** The catalogue and player share lesson wording, typography, and layout. The model keeps its viewport when switching puzzles, and playback progress and the current move stay above the controls. Desktop checks covered 226 catalogue entries and 55 full courses.
+- **Player and lesson fixes.** Restored the Penrose lessons and fixed turn guides, return routes, and the saved 14-face Helicopter course. Standard 4×4 keeps its 60-move worked example and adds separate lessons for centres, edge pairing, and the reduced solve.
+- **Mixup shape recovery.** The rectangular 3×3×4 and 3×4×4 variants, including Mixup Plus, can use a short search to restore their shell from entered piece positions and colours. All 16 tested desktop positions solved and replayed successfully, with solving taking under seven seconds in this sample. [Audit and sample results](reports/demo-audit/2026-12-07-order-5/report.md)
+
+[1.2.44 release notes](docs/release-1.2.44.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.44/cubesolver-1.2.44-arm64-v8a-debug.apk) · [Windows x64 portable ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.44/CubeSolver-1.2.44-windows-x64.zip)
+
+### Solver tables and packaging in 1.2.44
 
 - **Three-layer face-turning octahedron (FTO).** A cubing.js formula table shortened 7 of 8 full scrambles. Two examples went from 140 to 97 moves and from 115 to 93 moves. [Table source](solver/data/external_polyhedral_tables_notice.txt)
 - **Three-layer Megaminx.** A 335 KB last-layer table shortened 4 of 6 last-layer positions, with the largest improvement from 42 to 34 moves. All 8 full-scramble samples kept the same move count. [Table source](solver/data/external_polyhedral_tables_notice.txt)
@@ -167,7 +173,7 @@ Active tables ship with the app for offline solving. Some retired tables remain 
 
 ## Abstract
 
-This project models entered puzzle states and produces move sequences with puzzle-specific validation and replay checks. In addition to conventional 2x2-5x5 cubes and an experimental 6x6-17x17 solver, the current release (1.2.33) covers a broad irregular catalog: the shape-modified Mastermorphix and Mirror Cube families (orders 2-9), Pyraminx (2-7), Skewb (3/5/7), Megaminx (2-13), Tower Cube (3-7), Dino/Lattice (2/4/6), Face-turning Octahedron (2-4), Football/Tuttminx (3/5), Icosahedron (2-5), Blossom, Ivy, Clover, and Eight-petals, Void Cube/Tower, Square-1, Mirror Tower, War Drum (2-5), Pentahedron (2-5), and the shape cubes (Axis, Pandora, Windmill, Fisher). Each family uses a geometry-aware state model rather than forcing every shape through a conventional 3x3 representation. The irregular catalog is presented as illustrated cards in a dedicated directory.
+This project models entered puzzle states and produces move sequences with puzzle-specific validation and replay checks. In addition to conventional 2x2-5x5 cubes and an experimental 6x6-17x17 solver, the app covers a broad irregular catalog: the shape-modified Mastermorphix and Mirror Cube families (orders 2-9), Pyraminx (2-7), Skewb (3/5/7), Megaminx (2-13), Tower Cube (3-7), Dino/Lattice (2/4/6), Face-turning Octahedron (2-4), Football/Tuttminx (3/5), Icosahedron (2-5), Blossom, Ivy, Clover, and Eight-petals, Void Cube/Tower, Square-1, Mirror Tower, War Drum (2-5), Pentahedron (2-5), and the shape cubes (Axis, Pandora, Windmill, Fisher). Each family uses a geometry-aware state model rather than forcing every shape through a conventional 3x3 representation. The irregular catalog is presented as illustrated cards in a dedicated directory.
 
 The 1.2.30 update adds the petal tetrahedron/icosahedron, SQ-0/SQ-2/Super SQ-1, unequal-height and offset-cut mirror variants, Ghost Cube, Skewb Ultimate, Void Megaminx, four-colour Dino and order-4 shape cubes. 1.2.31 adds the cuboid, circle/crazy-planet and bandaged families plus the new special puzzles listed above. 1.2.32 fixes shape-piece frame handling for the Mastermorphix, Ghost and Mirror families. 1.2.33 adds the Mixup family, Tangram/Tangram Extreme, O2, Pentacle and Ancient Coin, plus six-view direct entry and piece/cube palette screens.
 

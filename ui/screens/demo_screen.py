@@ -1,17 +1,13 @@
 """播放公式教学案例，以及从独立打乱状态求解得到的完整还原和阶段演示。"""
 
-from kivy.uix.boxlayout import BoxLayout
 from kivy.clock import Clock
 from ui.widgets.buttons import UIButton, PrimaryButton, ArrowButton
-from kivy.uix.label import Label
 from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.widget import Widget
 
 from cube.mastermorphix import MastermorphixCube
 from demo.cases import (
     CASE_2X2, CASE_3X3, CASE_4X4, CASE_5X5,
-    localized,
 )
 from demo.mastermorphix_cases import CASE_MASTERMORPHIX
 from app.i18n import tr
@@ -27,7 +23,7 @@ from demo.solutions import build_example, inverse_demo_move
 from demo.cases import TEACHING_COLORS
 from renderer.camera_follow import follow_turn,layer_target,polyhedral_target,square1_target,cancel_follow,reset_camera_view
 from ui.widgets.camera_follow import CameraFollowControl
-from ui.widgets import metrics as m
+from ui.widgets.demo_text import LessonLabel, case_text, demo_header, step_text
 from ui.widgets.layouts import ResponsiveBoxLayout, AdaptiveSceneLayout
 from ui.demo_media import DemoMediaMixin
 
@@ -53,8 +49,10 @@ def _mode_title(n):
             kind='dinosaur' if n[1]==2 else 'lattice'
             return tr('directory.'+kind)+' · '+tr('directory.order',order=n[1])
         return tr('directory.' + n[0]) + ' · ' + tr('directory.order', order=n[1])
-    if isinstance(n,int) and n>=6:
+    if isinstance(n, int):
         return tr('directory.cube')+' · '+tr('directory.order',order=n)
+    if n == 'mastermorphix':
+        return _mode_title(('mastermorphix', 3))
     return tr(f"demo.mode.title.{n}")
 
 
@@ -84,6 +82,9 @@ def _inverse_demo_move(move, cube):
 
 def _demo_view_class(cube):
     from candidate_puzzles import BY_KIND
+    # The saved fourteen-face course uses the original polyhedral mechanism.
+    if isinstance(cube, PolyhedralPuzzle) and cube.puzzle_kind == 'helicopter_14':
+        return PolyhedralView
     if getattr(cube,'puzzle_kind',None) in BY_KIND:
         from demo.expanded_support import view_class
         return view_class(cube.puzzle_kind)
@@ -135,22 +136,6 @@ def _set_demo_cube(view, cube, highlight=None):
         view.set_cube(cube, highlight=highlight)
 
 
-def _autofit(lbl, pad=1):
-    """让 Label 随文本自动换行并自动增高，杜绝文字溢出/重叠。
-
-    宽度 -> text_size 换行；texture 高度 -> Label 高度。保证文字永远不超出
-    自身盒子（Kivy 不裁剪，固定高度 + 长文本 wrap 会绘制到相邻控件上）。
-    """
-    lbl.size_hint_y = None
-    lbl.bind(width=lambda w, s: setattr(w, "text_size", (s, None)) if s else None)
-
-    def _h(w, tex):
-        if tex[0]:
-            w.height = tex[1] + pad
-
-    lbl.bind(texture_size=_h)
-
-
 class DemoScreen(DemoMediaMixin,Screen):
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -176,47 +161,36 @@ class DemoScreen(DemoMediaMixin,Screen):
                                    padding_px=[8, 6, 8, 8])
         self._root_layout = root
 
-        # 顶栏：返回目录 + 标题 + 播放
-        top = ResponsiveBoxLayout(height_px=48, gap_px=6)
-        self.btn_back = UIButton(text="", icon_name="back", size_hint_x=0.2)
-        self.btn_back.bind(on_release=lambda *a: self.go_menu())
-        self.lbl_mode = Label(text=_mode_title(3), size_hint_x=0.45, halign="center",
-                              bold=True, font_size="18sp")
-        top.add_widget(self.btn_back)
-        top.add_widget(self.lbl_mode)
-        top.add_widget(Widget(size_hint_x=self.btn_back.size_hint_x))
+        top, self.btn_back, self.lbl_mode = demo_header(_mode_title(self.mode), self.go_menu)
         root.add_widget(top)
 
         # 3D 视图
         self.view = CubeView(size_hint_y=0.5)
         panel = ResponsiveBoxLayout(orientation="vertical", gap_px=8)
 
-        # 信息区：文字随内容自动增高，放入 ScrollView，长文本可滚动而不重叠。
-        sv = ScrollView(size_hint_y=0.5)
-        info = BoxLayout(orientation="vertical", size_hint_y=None, spacing=3,
-                         padding=[2, 0, 2, 0])
+        self._lesson_scroll = ScrollView(do_scroll_x=False)
+        info = ResponsiveBoxLayout(orientation='vertical', size_hint_y=None, gap_px=5,
+                                   padding_px=[8, 6, 8, 6])
         info.bind(minimum_height=info.setter("height"))
-        self.lbl_title = Label(text="", font_size="17sp", bold=True, halign="left",
-                               valign="middle", color=_theme().text)
-        self.lbl_desc = Label(text="", font_size="13sp", halign="left", valign="top",
-                              color=_theme().text_muted)
-        self.lbl_case = Label(text="", font_size="15sp", halign="left", valign="middle",
-                              color=_theme().text)
-        self.lbl_text = Label(text="", font_size="18sp", halign="center",
-                              valign="middle", bold=True)
-        self.lbl_tip = Label(text="", font_size="14sp", halign="center",
-                             valign="middle", color=_theme().text_muted)
-        self.lbl_progress = Label(text="", font_size="14sp", halign="center",
-                                  valign="middle", color=_theme().text_muted)
-        self.lbl_action=Label(text='',font_size='13sp',halign='left',color=_theme().text_muted)
-        for w in (self.lbl_title, self.lbl_desc, self.lbl_case,
-                  self.lbl_text, self.lbl_tip, self.lbl_progress):
-            _autofit(w)
+        self.lbl_title = LessonLabel('step')
+        self.lbl_desc = LessonLabel('description')
+        self.lbl_case = LessonLabel('case')
+        self.lbl_text = LessonLabel('formula')
+        self.lbl_tip = LessonLabel('tip')
+        for w in (self.lbl_title, self.lbl_desc, self.lbl_case, self.lbl_text, self.lbl_tip):
             info.add_widget(w)
-        sv.add_widget(info)
-        panel.add_widget(sv)
-        _autofit(self.lbl_action)
-        panel.add_widget(self.lbl_action)
+        self._lesson_scroll.add_widget(info)
+        panel.add_widget(self._lesson_scroll)
+
+        status = ResponsiveBoxLayout(orientation='vertical', size_hint_y=None, gap_px=3,
+                                     padding_px=[8, 0, 8, 0])
+        status.bind(minimum_height=status.setter('height'))
+        status.height = status.minimum_height
+        self.lbl_progress = LessonLabel('progress')
+        self.lbl_action = LessonLabel('action')
+        status.add_widget(self.lbl_progress)
+        status.add_widget(self.lbl_action)
+        panel.add_widget(status)
 
         # 控制区（两行：播放步进 + 视角）
         control = ResponsiveBoxLayout(height_px=52, gap_px=8,
@@ -239,7 +213,7 @@ class DemoScreen(DemoMediaMixin,Screen):
         self.follow_control=CameraFollowControl()
         self.follow_control.bind_view(self.view)
         panel.add_widget(self.follow_control)
-        root.set_content(self.view, panel, portrait_fraction=.5)
+        root.set_content(self.view, panel, portrait_fraction=.64)
 
         self.add_widget(root)
         self._update_controls()
@@ -253,15 +227,7 @@ class DemoScreen(DemoMediaMixin,Screen):
         self._update_controls()
 
     def refresh_theme(self):
-        """主题切换后刷新信息区文字颜色。"""
-        t = _theme()
-        self.lbl_mode.color = t.text
-        self.lbl_title.color = t.text
-        self.lbl_desc.color = t.text_muted
-        self.lbl_case.color = t.text
-        self.lbl_tip.color = t.text_muted
-        self.lbl_progress.color = t.text_muted
-        self.lbl_action.color = t.text_muted
+        self.lbl_mode.color = _theme().text
 
     # ---- 模式 / 导航 ----
     def enter_case(self, mode, si, ci, steps=None, return_screen=None):
@@ -322,22 +288,13 @@ class DemoScreen(DemoMediaMixin,Screen):
             self.view.yaw, self.view.pitch, self.view.roll = case['camera']
             self.view.refresh()
         self._refresh_case_text()
+        self._lesson_scroll.scroll_y = 1
         self._update_controls()
 
     def _refresh_case_text(self):
-        step = self._step()
-        case = self._case()
-        self.lbl_mode.text = (tr('demo.complete_mode', order=self.mode)
-                              if isinstance(self.mode, int) and 'initial' in case
-                              else _mode_title(self.mode))
-        self.lbl_title.text = tr("demo.title_step", cn=g(self._si),
-                                 n=self._si + 1,
-                                 title=tr(localized(step['title'])),
-                                 i=self._si + 1, total=len(self._steps))
-        self.lbl_desc.text = localized(step["desc"])
-        self.lbl_case.text = tr("demo.case", name=tr(localized(case['name'])))
-        self.lbl_text.text = localized(case["text"])
-        self.lbl_tip.text = localized(case["tip"])
+        self.lbl_mode.text = _mode_title(self.mode)
+        self.lbl_title.text, self.lbl_desc.text = step_text(self._step(), self._si, len(self._steps))
+        self.lbl_case.text, self.lbl_text.text, self.lbl_tip.text = case_text(self._case())
 
     # ---- 播放动画 ----
     def to_start(self):
@@ -546,11 +503,6 @@ class DemoScreen(DemoMediaMixin,Screen):
     def go_home(self):
         self._stop()
         self.manager.current = "HomeScreen"
-
-
-def g(n):
-    """把 0/1/2.. 转成中文序号。"""
-    return ["一", "二", "三", "四", "五", "六", "七", "八", "九"][n]
 
 
 def _changed_homes(cube):

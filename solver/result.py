@@ -23,3 +23,4 @@ class SolveResult:
     failure_category: str = ''
     error_locations: list = field(default_factory=list)
     prepared_cube: object = None  # Optional verified completion of invisible material.
+    teaching_stages: list = field(default_factory=list)  # A separately replayable teaching route.

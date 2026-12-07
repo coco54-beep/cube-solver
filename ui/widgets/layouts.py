@@ -47,7 +47,7 @@ class AdaptiveSceneLayout(ResponsiveBoxLayout):
         self.body = ResponsiveBoxLayout(gap_px=16)
         self.scene = self.panel = self.panel_viewport = None
         self.portrait_fraction = None
-        self._layout_trigger = Clock.create_trigger(self._adapt, 0)
+        self._layout_trigger = Clock.create_trigger(self._adapt, -1)
         self.bind(size=lambda *_: self._layout_trigger())
         self.body.bind(size=lambda *_: self._layout_trigger())
 
@@ -71,7 +71,13 @@ class AdaptiveSceneLayout(ResponsiveBoxLayout):
         self._layout_trigger()
 
     def replace_scene(self, scene):
-        self.body.remove_widget(self.scene)
+        previous = self.scene
+        # A new renderer can draw before BoxLayout runs again. Give it the
+        # current viewport immediately, including its share of the split.
+        scene.size_hint = previous.size_hint
+        scene.pos = previous.pos
+        scene.size = previous.size
+        self.body.remove_widget(previous)
         self.scene = scene
         self.body.add_widget(scene, index=1)
         self._layout_trigger()

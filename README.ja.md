@@ -4,9 +4,15 @@
 
 [Windows / Android 版](https://github.com/coco54-beep/cube-solver/releases/latest) · [English](README.md) · [中文技术说明](README.zh-CN.md) · [ソースコード](https://github.com/coco54-beep/cube-solver)
 
-## 1.2.43 以降のソース更新
+## 1.2.44 の更新
 
-以下の変更は `main` に反映されています。手数は、状態を入力し直して解法全体の再生を確認したデスクトップでの測定結果です。
+- **デモ表示の統一。** 一覧と再生画面に共通の見出し、説明、手順、ヒントを表示します。モデル切り替え時も表示領域を維持し、進捗と現在の操作をボタンの上に表示します。デスクトップで 226 件の一覧項目と 55 件の完全復元コースを確認しました。
+- **デモの修正。** ペンローズの教材、回転軸の表示、戻り先、14 面ヘリコプターの既存コースを修正しました。標準 4×4 の 60 手の完全復元例に、センター、エッジのペアリング、縮約後の復元の個別解説を追加しました。
+- **Mixup の形状復元。** 通常版と Plus 版の 3×3×4、3×4×4 で、入力した形状と色から短い形状復元手順を探索します。デスクトップで入力した 16 件は、すべて 7 秒未満で解法が得られ、最後まで再生できました。[検証結果](reports/demo-audit/2026-12-07-order-5/report.md)
+
+[1.2.44 リリースノート](docs/release-1.2.44.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.44/cubesolver-1.2.44-arm64-v8a-debug.apk) · [Windows x64 ポータブル ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.44/CubeSolver-1.2.44-windows-x64.zip)
+
+### 1.2.44 の解法テーブルとパッケージング
 
 - **3 層面回転八面体（FTO）**に cubing.js の手順表を追加しました。全体を混ぜた 8 件中 7 件で手数が減り、2 件では 140 手から 97 手、115 手から 93 手になりました。[データの出典](solver/data/external_polyhedral_tables_notice.txt)
 - **3 層メガミンクス**に約 335 KB の最終層テーブルを追加しました。最終層の 6 件中 4 件で短縮し、最大で 42 手から 34 手になりました。全体を混ぜた 8 件では手数は同じでした。[データの出典](solver/data/external_polyhedral_tables_notice.txt)
@@ -167,7 +173,7 @@
 
 ## 概要
 
-本プロジェクトは、入力されたパズル状態をモデル化し、パズルごとの検証と回放チェックを伴う手順列を生成します。通常の 2×2〜5×5 と実験的な 6×6〜17×17 に加え、現行版（1.2.33）は幅広い変形パズルを収録します：形状変化した Mastermorphix / Mirror Cube 系（2〜9段）、Pyraminx（2〜7）、Skewb（3/5/7）、Megaminx（2〜13）、Tower Cube（3〜7）、Dino / Lattice（2/4/6）、面回転八面体（2〜4）、Football / Tuttminx（3/5）、Icosahedron（2〜5）、Blossom、Ivy、Clover、Eight-petals、Void Cube / Tower、Square-1、Mirror Tower、ウォードラム（2〜5）、五面体（2〜5）、および形状キューブ（Axis / Pandora / Windmill / Fisher）。各系統は、すべてを通常の 3×3 表現に押し込むのではなく、幾何に基づく状態モデルを使います。変形カタログは、専用ディレクトリ内の図付きカードとして表示されます。
+本プロジェクトは、入力されたパズル状態をモデル化し、パズルごとの検証と回放チェックを伴う手順列を生成します。通常の 2×2〜5×5 と実験的な 6×6〜17×17 に加え、本アプリは幅広い変形パズルを収録します：形状変化した Mastermorphix / Mirror Cube 系（2〜9段）、Pyraminx（2〜7）、Skewb（3/5/7）、Megaminx（2〜13）、Tower Cube（3〜7）、Dino / Lattice（2/4/6）、面回転八面体（2〜4）、Football / Tuttminx（3/5）、Icosahedron（2〜5）、Blossom、Ivy、Clover、Eight-petals、Void Cube / Tower、Square-1、Mirror Tower、ウォードラム（2〜5）、五面体（2〜5）、および形状キューブ（Axis / Pandora / Windmill / Fisher）。各系統は、すべてを通常の 3×3 表現に押し込むのではなく、幾何に基づく状態モデルを使います。変形カタログは、専用ディレクトリ内の図付きカードとして表示されます。
 
 1.2.30 では辺回転四面体／二十面体、SQ-0／SQ-2／Super SQ-1、高さ不均等・偏心カットのミラー変種、ゴースト、スキューブアルティメット、空洞メガミンクス、4色ダイノ、4段形状キューブを追加しました。
 

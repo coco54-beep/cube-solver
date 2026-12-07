@@ -53,6 +53,7 @@ def catalogue():
 @lru_cache(maxsize=2)
 def _verified(kind,n):
     from app.session import decode
+    from demo.cases import MATCH_EXAMPLE, move_count_text
     from demo.irregular_cases import text
     data=catalogue()[kind]
     if data['order']!=n:raise ValueError('Course order mismatch')
@@ -61,15 +62,13 @@ def _verified(kind,n):
     for move in moves:replay.apply_move(move)
     if not replay.is_solved():raise ValueError('Course data no longer matches the model')
     case=dict(name=text('完整原创实例课程','Full original worked course'),initial=initial,
-        moves=tuple(moves),text=text(f'完整保留 {len(moves)} 步，可按段跳转、聆听讲解或导出视频。',
-                                  f'All {len(moves)} moves are retained. Navigate sections, listen or export.'),
-        tip=text('请先核对示例起始块位；其他实物打乱请用录入求解。','Match this example start. Use input solving for another scramble.'),
+        moves=tuple(moves),text=move_count_text(len(moves)),tip=dict(MATCH_EXAMPLE),
         teaching_kind='full_worked_course',show_all=True,
         narration_intro='这是一次完整的独立打乱还原实例。'+data['intro']+'请先核对起始块位和握法。',
         narration_sections=tuple(dict(p) for p in data['sections']))
     return [dict(title=text('完整实例课程 · 全步骤','Full worked course · Every move'),
-        desc=text('从独立打乱状态求解并验证的完整过程；分段讲解不删减步骤，也不表示任意实物只有这一条解法。',
-                  'A verified complete solution of an independent scramble. Sections retain every move.'),cases=[case])]
+        desc=text('从独立打乱开始，按章节播放完整还原过程。',
+                  'Restore an independently scrambled puzzle with chapter-by-chapter playback.'),cases=[case])]
 
 
 def load(kind,n):

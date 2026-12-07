@@ -3,7 +3,8 @@ import math
 from kivy.uix.widget import Widget
 from kivy.clock import Clock
 from kivy.graphics import Color,Line
-from cube.polyhedral import dot,cross,unit,add,scale
+from cube.polyhedral import dot,cross,unit,add,scale,turn_degrees
+from renderer.turn import MoveStep
 
 
 def describe(cube,move):
@@ -16,7 +17,11 @@ def describe(cube,move):
             from renderer.turn import decompose_move
             steps=decompose_move(move,cube.n)
         return describe(cube,steps[0]) if steps else None
-    if hasattr(move,'angle'):
+    if isinstance(move, MoveStep):
+        if move.axis in range(3, 8) and getattr(cube, 'puzzle_kind', None) == 'ghost' and cube.n == 1:
+            from cube.ghost_floppy import AXES, EDGES, moving_positions
+            side = move.axis - 3
+            return AXES[side], math.radians(move.angle), set(moving_positions(side)), (0., 0., 0.), 1.2, EDGES[side]
         axis=tuple(1. if i==move.axis else 0. for i in range(3))
         selected={p for p in cube.cubies if p[move.axis] in move.layers}
         centre=scale(axis,sum(move.layers)/len(move.layers))
@@ -26,8 +31,7 @@ def describe(cube,move):
     if geometry is None or not hasattr(move,'axis'):return None
     layers=getattr(move,'layers',()) or (move.layer,)
     selected=set().union(*(geometry.layers[move.axis][i] for i in layers))
-    order=geometry.spec.turn_order;amount=move.amount%order
-    if amount>order/2:amount-=order
+    angle = move.angle if hasattr(move, 'angle') else turn_degrees(move, geometry.spec.turn_order)
     centre=(0.,0.,0.)
     if getattr(cube,'puzzle_kind',None) in ('siamese_a','siamese_b'):
         from cube.siamese import move_origin
@@ -41,11 +45,10 @@ def describe(cube,move):
     # by a solid-looking outline.
     focus=None
     if max(dot(axis,normal) for normal in geometry.spec.normals) < .999:
-        try:
-            focus=max(selected,key=lambda piece: dot(unit(geometry.centres[piece]),axis))
-        except (KeyError,ValueError):
-            focus=None
-    return axis,math.tau*amount/order,selected,centre,.85,focus
+        radial = ((piece, geometry.centres[piece]) for piece in selected)
+        _, focus = max(((dot(unit(p), axis), piece) for piece, p in radial if dot(p, p) > 1e-16),
+                       default=(0., None))
+    return axis,math.radians(angle),selected,centre,.85,focus
 
 
 def _hull(points):
@@ -111,15 +114,22 @@ class MoveGuide(Widget):
 
         def draw_polys(pieces,width):
             groups={}
-            for poly,slot in getattr(v,'_polygons',()):
-                if (slot is not None and 0<=slot<len(v.cube.geometry.stickers)
-                        and v.cube.geometry.stickers[slot].piece in pieces):
-                    groups.setdefault(slot,[]).extend(poly)
+            if getattr(v, '_mm_proj', None) is not None:
+                for poly,pos,_ in v._polygons:
+                    if pos in pieces:
+                        groups.setdefault(pos,[]).extend((x,y) for x,y,*_ in poly)
+            else:
+                geometry = getattr(v.cube, 'geometry', None)
+                if geometry is None:
+                    return
+                stickers = geometry.stickers
+                for poly,slot in getattr(v,'_polygons',()):
+                    if slot is not None and 0<=slot<len(stickers) and stickers[slot].piece in pieces:
+                        groups.setdefault(slot,[]).extend((p[0]+v.x,p[1]+v.y) for p in poly)
             for pts in groups.values():
                 outline=_hull(pts)
                 if len(outline)>=3:
-                    Line(points=[value for p in outline
-                                 for value in (p[0]+v.pos[0],p[1]+v.pos[1])],
+                    Line(points=[value for p in outline for value in p],
                          close=True,width=width)
 
         rest=selected if focus is None else selected-{focus}
@@ -141,6 +151,12 @@ class MoveGuide(Widget):
                 elif getattr(v,'cube',None) is not None:
                     draw_polys({focus},2.4)
         def project(p):
+            if getattr(v, '_mm_proj', None) is not None:
+                right,up,_,factor,cx,cy = v._mm_proj
+                world = getattr(v, '_whole_world', None)
+                if world is not None:
+                    p = world.transform(*p)
+                return cx+dot(p,right)*factor,cy+dot(p,up)*factor
             if getattr(v,'_last_proj',None):
                 proj=v._last_proj;eye,right,up,forward=proj['basis']
                 world=getattr(v,'_whole_world',None)

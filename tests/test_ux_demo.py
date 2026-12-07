@@ -5,6 +5,66 @@ from demo.course import load
 from demo.solutions import state_signature
 
 
+@pytest.mark.parametrize('mode,full,language', (
+    (3, False, 'zh'),
+    (('skewb', 7), False, 'zh'),
+    (('helicopter_14', 3), False, 'en'),
+    (('helicopter_14', 3), True, 'ja'),
+))
+def test_catalogue_and_player_use_the_same_lesson_text_and_typography(player, monkeypatch,
+                                                              mode, full, language):
+    from app.i18n import translator
+    from ui.screens import demo_menu
+    from ui.screens.demo_screen import _steps_for
+    from ui.widgets.demo_text import LessonLabel
+
+    monkeypatch.setattr(translator(), 'lang', language)
+    monkeypatch.setattr(demo_menu, 'render_thumb', lambda *_: None)
+    menu = demo_menu.DemoMenuScreen()
+    menu.set_mode(mode)
+    steps = load(*mode) if full else _steps_for(mode)
+    if full:
+        menu._solution_steps = steps
+        menu._rebuild()
+    player.enter_case(mode, 0, 0, steps)
+
+    menu_labels = [widget for widget in menu.list.walk() if isinstance(widget, LessonLabel)][:5]
+    player_labels = [player.lbl_title, player.lbl_desc, player.lbl_case, player.lbl_text, player.lbl_tip]
+    assert menu.lbl_title.text == player.lbl_mode.text
+    assert [(w.text, w.font_size, w.bold, w.halign) for w in menu_labels] == [
+        (w.text, w.font_size, w.bold, w.halign) for w in player_labels
+    ]
+    assert player.lbl_progress.parent is player.lbl_action.parent
+    if full:
+        player.view._draw()
+        assert player.view._polygons
+
+
+@pytest.mark.parametrize('size', ((800, 600), (390, 844)))
+def test_swapping_demo_models_preserves_viewport_before_first_draw(player, size):
+    from kivy.clock import Clock
+
+    player.size = size
+    player.enter_case(3, 0, 0)
+    Clock.tick()
+    Clock.tick_draw()
+    layout = player._root_layout
+    old_view = player.view
+    viewport = tuple(old_view.pos), tuple(old_view.size), tuple(old_view.size_hint)
+    panel = tuple(layout.panel.pos), tuple(layout.panel.size)
+    assert min(old_view.size) > 250
+
+    player.enter_case(('helicopter_14', 3), 0, 0)
+    new_view = player.view
+    assert new_view is not old_view
+    assert (tuple(new_view.pos), tuple(new_view.size), tuple(new_view.size_hint)) == viewport
+    new_view._draw()
+    points = [p for polygon, _ in new_view._polygons for p in polygon]
+    assert max(p[0] for p in points) - min(p[0] for p in points) >= .65 * min(new_view.size)
+    Clock.tick_draw()
+    assert (tuple(layout.panel.pos), tuple(layout.panel.size)) == panel
+
+
 @pytest.mark.parametrize('mode',(3,('i_cube',3)))
 def test_speed_changes_animation_duration_without_changing_action(player,monkeypatch,mode):
     player.enter_case(mode,0,0,load(*mode) if isinstance(mode,tuple) else None);before=state_signature(player._work)

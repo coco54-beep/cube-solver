@@ -238,7 +238,7 @@ def test_reduction_cancels_without_mutating_source(stage):
 
 
 def test_reduction_limit_keeps_partial_moves_for_layout_repair(monkeypatch):
-    from solver import mixup_reduction
+    from solver import mixup_reduction, mixup_shell_search
     from solver.mixup import solve_mixup
 
     source = MixupCube('mixup_plus_334')
@@ -261,6 +261,7 @@ def test_reduction_limit_keeps_partial_moves_for_layout_repair(monkeypatch):
         repaired.apply_moves(path)
         return path, repaired, 0
 
+    monkeypatch.setattr(mixup_shell_search, 'restore_shell', lambda *args: None)
     monkeypatch.setattr(mixup_reduction, 'greedy_geometry', hit_limit)
     monkeypatch.setattr(mixup_reduction, 'restore_composite_layout', repair_layout)
     result = solve_mixup(cube)
@@ -270,7 +271,7 @@ def test_reduction_limit_keeps_partial_moves_for_layout_repair(monkeypatch):
 
 
 def test_cancelled_geometry_resumes_from_last_verified_pose(monkeypatch):
-    from solver import mixup_reduction
+    from solver import mixup_reduction, mixup_shell_search
     from solver.mixup import solve_mixup
     from solver.search_resume import stage
 
@@ -293,6 +294,7 @@ def test_cancelled_geometry_resumes_from_last_verified_pose(monkeypatch):
         word = (setup.inverse(8), Move(0, 1, 7))
         return word, cube.clone().apply_moves(word), 1
 
+    monkeypatch.setattr(mixup_shell_search, 'restore_shell', lambda *args: None)
     monkeypatch.setattr(mixup_reduction, 'greedy_geometry', reduce)
     stage(key, remove=True)
     try:
@@ -426,3 +428,24 @@ def test_short_pairing_solves_saved_visible_states(kind, fixture, limit):
     assert replay.is_solved()
     replay.apply_moves(move.inverse(8) for move in reversed(result.moves))
     assert replay.frames == original == entered.frames
+
+
+@pytest.mark.parametrize('kind', ('mixup_334', 'mixup_344', 'mixup_plus_334', 'mixup_plus_344'))
+def test_deformed_eight_turn_observation_replays_without_history(kind, tmp_path, monkeypatch):
+    from services.solve_service import CancelToken, SolveService
+    from services.solution_cache import clear
+    from solver import mixup_reduction
+    from tools.audit_random_input_matrix import enter
+
+    def unexpected_greedy_search(*args, **kwargs):
+        pytest.fail('The short shell repair should handle this observation')
+
+    cube, _, _ = enter(kind, 20261207, 8, tmp_path)
+    assert not cube.history
+    clear()
+    monkeypatch.setattr(mixup_reduction, 'greedy_geometry', unexpected_greedy_search)
+    answers = []
+    SolveService()._run(cube.clone(), answers.append, None, CancelToken())
+    result, = answers
+    assert result.success, result.message
+    assert cube.clone().apply_moves(result.moves).is_solved()

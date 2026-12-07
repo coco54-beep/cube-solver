@@ -38,7 +38,7 @@ def test_rigid_guide_highlights_the_actual_band_without_mutating_it(kind):
     from cube.articulated_observation import new_cube
     from renderer.move_guide import describe
     cube=new_cube(kind);move=next(iter(cube.moves()));before=tuple(cube.frames)
-    axis,angle,selected,centre,radius=describe(cube,move)
+    selected=describe(cube,move)[2]
     assert selected==set(cube.geometry.layers[move.axis][move.layer])
     assert tuple(cube.frames)==before
 

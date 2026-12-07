@@ -93,6 +93,15 @@ def _restore_shape(cube,cancel,progress):
         restore_composite_layout,restore_plus_layout,ReductionLimit,geometry)
     from solver.mixup_group import load_group,compact
     alternate_shells = []
+    dimensions, _ = MIXUP_MODELS[cube.puzzle_kind]
+    if len(set(dimensions)) > 1 and phase == 'geometry' and not elapsed and not prefix:
+        from solver.mixup_shell_search import restore_shell
+
+        repair = restore_shell(work, cancel)
+        if repair is not None and repair[0]:
+            prefix, work = repair
+            phase = 'pairing'
+            stage(resume_key, (phase, 0., *prefix))
     if cube.puzzle_kind == 'mixup_plus_344' and phase == 'geometry' and not elapsed:
         bad = geometry(cube.puzzle_kind).state_features(work.frames).bad
         # Deep deformations benefit from alternate repairs. An isolated strip

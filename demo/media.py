@@ -66,7 +66,8 @@ def action_description(cube,move,move_text):
             face,layers,count=parse_move_full(move)
             if face in 'URFDLB':
                 direction=tr('media.counterclockwise' if count==3 else 'media.clockwise')
-                return tr('media.face_action',face=tr('face.'+face),layers=layers,
+                key = 'media.outer_layer_action' if layers == 1 else 'media.face_action'
+                return tr(key,face=tr('face.'+face),layers=layers,
                           angle=180 if count==2 else 90,direction=direction)
         except (ValueError,KeyError):pass
     return tr('media.axis_action',move=move_text)

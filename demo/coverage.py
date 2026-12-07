@@ -6,8 +6,6 @@ answer. They are demonstrations of that state, not an arbitrary-state solver.
 from functools import lru_cache
 from random import Random
 
-from demo.irregular_cases import text
-
 SPECIAL = frozenset(('pentacle','ghost','ghost_pyramid','mirror_pyraminx','mirror_skewb',
                      'circle_2','o2','ancient_coin','camouflage_3','mirror_camouflage_3','floppy_133','square0','square2','super_square1',
                      'tangram','tangram_extreme'))
@@ -30,7 +28,8 @@ def entry_screen(kind,n):
     if not supports(kind,n):return None
     from cube.bandaged_cube import KINDS
     from cube.appearance import PENROSE
-    if kind=='cube' or kind in KINDS or kind in PENROSE:return 'InputScreen'
+    if kind in KINDS:return 'BandagedSixViewScreen'
+    if kind=='cube' or kind in PENROSE:return 'InputScreen'
     if kind.startswith('mixup_'):return 'MixupInputScreen'
     if kind.startswith('tangram'):return 'ArticulatedEntryScreen'
     if kind.startswith('cuboid_') or kind in ('camouflage_3','mirror_camouflage_3','floppy_133'):
@@ -68,7 +67,8 @@ def make_cube(kind,n):
         from cube.cube4 import Cube4
         from cube.cube5 import Cube5
         from cube.cube_n import CubeN
-        cube=({2:Cube2,3:Cube3,4:Cube4,5:Cube5}[n].solved(TEACHING_COLORS)
+        palette = None if kind in PENROSE else TEACHING_COLORS
+        cube=({2:Cube2,3:Cube3,4:Cube4,5:Cube5}[n].solved(palette)
               if n<=5 else CubeN.solved(n))
         return with_appearance(cube,kind if kind!='cube' else None)
     if kind.startswith('mixup_'):
@@ -373,13 +373,13 @@ def prepared(kind,n,length,seed,focus=None):
 
 
 def _case(kind,n,name,length,seed,focus=None):
+    from demo.cases import MATCH_EXAMPLE, move_count_text
+
     initial,moves=prepared(kind,n,length,seed,focus)
     sequence=('  '.join(notation(m,initial) for m in moves) if len(moves)<=12 else
-              f'本例共 {len(moves)} 步。左右箭头逐步退回／执行，当前转轴、层与角度显示在动作进度中。')
+              move_count_text(len(moves)))
     return {'name':name,'initial':initial,'moves':moves,'show_all':True,
-            'text':sequence,
-            'tip':text('先把实物拿成与初始模型相同的方向并核对块位。逐步执行，结束后核对外形、方向和颜色；其他打乱请使用“按我的录入还原”。',
-                       'Match the displayed starting state and grip. Check shape, orientation and colours after replay. Use your entered state for a different scramble.')}
+            'text':sequence,'tip':dict(MATCH_EXAMPLE)}
 
 
 @lru_cache(maxsize=12)
@@ -396,5 +396,5 @@ def lessons(kind,n):
 @lru_cache(maxsize=12)
 def complete_lessons(kind,n):
     return [{'title':'完整分步案例（固定起始状态）',
-             'desc':PROFILES[family(kind,n)][1]+'\n这是预设教学状态的完整复原案例，每步已按本型号的转动约束校验。先核对模型起始状态再跟随，不能直接套用到任意实物打乱。',
+             'desc':PROFILES[family(kind,n)][1],
              'cases':[_case(kind,n,'从本例的错位状态到完整复原',16,57,'inner')]}]

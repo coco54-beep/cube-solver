@@ -16,13 +16,13 @@ from kivy.uix.label import Label
 from kivy.uix.screenmanager import Screen
 from kivy.uix.scrollview import ScrollView
 
-from demo.cases import localized
 from app.i18n import tr
 from renderer.mastermorphix_mesh import STYLE_VERSION
 from app.constants import COLOR_INFO
 from ui.screens.demo_screen import (_changed_homes, _build_case_cube, _steps_for,
                                    _mode_title, _demo_view_for, _set_demo_cube)
 from ui.widgets import metrics as m
+from ui.widgets.demo_text import LessonLabel, case_text, demo_header, fit_text, step_text
 from ui.widgets.layouts import ResponsiveBoxLayout
 from ui.widgets.dialogs import theme_popup
 from demo.solutions import make_scrambled_demo, verified_solution_lessons, state_signature
@@ -35,6 +35,11 @@ def source_screen(mode):
     if mode == 'cfop':
         return 'HomeScreen'
     kind=mode[0] if isinstance(mode,tuple) else mode
+    if isinstance(mode,tuple):
+        from ui.screens.irregular_directory_screen import PUZZLE_VARIANTS
+        for model, order, screen, _ in PUZZLE_VARIANTS.values():
+            if (model, order) == mode:
+                return screen
     from demo.coverage import entry_screen as coverage_entry
     if isinstance(mode,tuple):
         covered=coverage_entry(*mode)
@@ -47,36 +52,6 @@ def source_screen(mode):
             'windmill':'ShapeCubeScreen','fisher':'ShapeCubeScreen',
             'square1':'Square1Screen','mirror_tower':'MirrorTowerScreen'}.get(
                 kind,'PolyhedralScreen' if isinstance(mode,tuple) else 'InputScreen')
-
-
-def _num(n):
-    return ["一", "二", "三", "四", "五", "六", "七", "八", "九"][n] if n<9 else str(n+1)
-
-
-def _mode_menu_title(n):
-    if n == 'cfop':
-        return tr('formula.title')
-    if isinstance(n, tuple):
-        return _mode_title(n)
-    return _mode_title(n) if isinstance(n,int) and n>=6 else tr(f"demo.mode.menu.{n}")
-
-
-_MODE_TITLE = {2: "demo.mode.menu.2", 3: "demo.mode.menu.3",
-               4: "demo.mode.menu.4", 5: "demo.mode.menu.5",
-               "cfop": "formula.title",
-               "mastermorphix": "demo.mode.menu.mastermorphix"}
-
-
-def _autofit(lbl, pad=1):
-    """文字自动换行并自动增高，防止长文本超出盒子与相邻控件重叠。"""
-    lbl.size_hint_y = None
-    lbl.bind(width=lambda w, s: setattr(w, "text_size", (s, None)) if s else None)
-
-    def _h(w, tex):
-        if tex[0]:
-            w.height = tex[1] + pad
-
-    lbl.bind(texture_size=_h)
 
 
 def _thumbs_dir():
@@ -135,18 +110,12 @@ class DemoMenuScreen(Screen):
         root = ResponsiveBoxLayout(orientation="vertical", gap_px=4,
                                    padding_px=[8, 6, 8, 8])
 
-        top = ResponsiveBoxLayout(height_px=48, gap_px=6)
-        self.btn_back = UIButton(text="", icon_name="back", size_hint_x=0.22)
-        self.btn_back.bind(on_release=lambda *a: self.go_home())
-        self.lbl_title = Label(text=tr(_MODE_TITLE[3]), size_hint_x=0.78, halign="center",
-                               bold=True, font_size="20sp")
-        top.add_widget(self.btn_back)
-        top.add_widget(self.lbl_title)
+        top, self.btn_back, self.lbl_title = demo_header(_mode_title(self.mode), self.go_home)
         root.add_widget(top)
 
-        self.scroll = ScrollView()
-        self.list = BoxLayout(orientation="vertical", spacing=6,
-                              size_hint_y=None, padding=[0, 4, 0, 4])
+        self.scroll = ScrollView(do_scroll_x=False)
+        self.list = ResponsiveBoxLayout(orientation='vertical', size_hint_y=None, gap_px=8,
+                                        padding_px=[0, 4, 0, 4])
         self.list.bind(minimum_height=self.list.setter("height"))
         self.scroll.add_widget(self.list)
         root.add_widget(self.scroll)
@@ -156,36 +125,37 @@ class DemoMenuScreen(Screen):
         if self.mode!=n:
             self._solution_steps=None
         self.mode = n
-        self.lbl_title.text = _mode_menu_title(n)
+        self.lbl_title.text = _mode_title(n)
         self._rebuild()
 
     def retranslate(self):
         if not hasattr(self, "lbl_title"):
             return
-        self.lbl_title.text = _mode_menu_title(self.mode)
+        self.lbl_title.text = _mode_title(self.mode)
         self._rebuild()
 
     def _rebuild(self):
         self._menu_generation=object()
         self.list.clear_widgets()
         from candidate_puzzles import BY_KIND
-        if isinstance(self.mode,tuple) and self.mode[0] in BY_KIND:
-            route=PrimaryButton(text=tr('demo.route'),size_hint_y=None,height=m.h(50))
-            route.bind(on_release=lambda *_:self.open_learning_route())
-            self.list.add_widget(route)
         if self.mode != 'cfop':
             actions=ResponsiveBoxLayout(height_px=52,gap_px=8)
-            for key,callback in (('demo.complete',self.start_complete_demo),('demo.my_input',self.solve_current_input)):
-                from demo.coverage import supports_mode
-                fixed=supports_mode(self.mode) or (isinstance(self.mode,tuple) and self.mode[0] in BY_KIND)
-                label=(tr('media.fixed_course') if key=='demo.complete' and fixed else tr(key))
-                button=PrimaryButton(text=label)
-                button.font_size='14sp'
-                button.halign='center';button.valign='middle'
-                button.bind(width=lambda w,value:setattr(w,'text_size',(max(0,value-m.h(8)),None)))
-                button.bind(on_release=lambda *_,fn=callback:fn())
+            theme = _app().theme
+            for cls, key, callback, color in (
+                    (PrimaryButton, 'demo.complete', self.start_complete_demo, theme.primary_text),
+                    (UIButton, 'demo.my_input', self.solve_current_input, theme.button_text)):
+                button = cls(text=tr(key), font_size='14sp', halign='center', valign='middle')
+                button.color = color
+                button.bind(width=lambda w, width: setattr(w, 'text_size', (max(0, width-m.h(8)), None)))
+                button.bind(on_release=lambda *_, fn=callback: fn())
                 actions.add_widget(button)
             self.list.add_widget(actions)
+        if isinstance(self.mode, tuple) and self.mode[0] in BY_KIND:
+            route_row = ResponsiveBoxLayout(height_px=44)
+            route = UIButton(text=tr('demo.route'), font_size='14sp')
+            route.bind(on_release=lambda *_: self.open_learning_route())
+            route_row.add_widget(route)
+            self.list.add_widget(route_row)
         if self._solution_steps:
             self._add_steps(self._solution_steps)
         steps = _steps_for(self.mode)
@@ -211,7 +181,7 @@ class DemoMenuScreen(Screen):
             return self._route_token is token and self.mode==mode and (self.manager is None or self.manager.current==self.name)
         def paragraph(value):
             label=Label(text=value,halign='left',valign='middle',font_size='15sp')
-            _autofit(label,pad=m.h(8));body.add_widget(label)
+            fit_text(label, pad=m.h(8));body.add_widget(label)
             return label
         def launch(chapter,page_token):
             if not current() or self._route_page_token is not page_token:return
@@ -239,49 +209,40 @@ class DemoMenuScreen(Screen):
         show(0);theme_popup(popup,_app().theme);close.bind(on_release=lambda *_:popup.dismiss())
         popup.open();return popup
 
-    def _add_steps(self,steps):
+    def _add_steps(self, steps):
         for si, step in enumerate(steps):
-            head = Label(text=tr("demo.menu_step", cn=_num(si), n=si + 1,
-                                 title=tr(localized(step['title']))),
-                         font_size="16sp",
-                         bold=True, halign="left", valign="middle",
-                         color=_app().theme.text)
-            _autofit(head)
-            self.list.add_widget(head)
+            heading = BoxLayout(orientation='vertical', size_hint_y=None, spacing=m.h(5),
+                                padding=[m.h(8), m.h(4), m.h(8), 0])
+            heading.bind(minimum_height=heading.setter('height'))
+            title, description = step_text(step, si, len(steps))
+            heading.add_widget(LessonLabel('step', title))
+            heading.add_widget(LessonLabel('description', description))
+            self.list.add_widget(heading)
             for ci, case in enumerate(step["cases"]):
-                self.list.add_widget(self._row(si, ci, case,steps))
+                self.list.add_widget(self._row(si, ci, case, steps))
 
     def _row(self, si, ci, case,steps=None):
-        row = BoxLayout(size_hint_y=None, height=m.h(120), spacing=8, padding=[0, 4, 0, 4])
+        inset, thumb = m.h(8), m.h(104)
+        row = BoxLayout(size_hint_y=None, spacing=m.h(12), padding=[inset] * 4)
         row._demo_generation=self._menu_generation
-        # 缩略图
         thumb_png = render_thumb(case, self.mode)
+        thumb_options = dict(size_hint=(None, None), size=(thumb, thumb), pos_hint={'center_y': .5})
         if thumb_png:
-            img = Image(source=thumb_png, size_hint=(None, None),
-                        size=(120, 120), keep_ratio=True)
+            img = Image(source=thumb_png, **thumb_options)
         else:
-            img = Label(text=tr("demo.no_image"), size_hint=(None, None), size=(120, 120))
+            img = Label(text=tr('demo.no_image'), **thumb_options)
         row.add_widget(img)
-        # 文字列：自动换行 + 自动增高，行高随内容联动，杜绝重叠
-        info = BoxLayout(orientation="vertical", spacing=2)
-        name = Label(text=tr(localized(case["name"])), font_size="16sp", bold=True,
-                     halign="left", valign="middle")
-        formula = Label(text=localized(case["text"]), font_size="13sp", halign="left",
-                        valign="middle", color=_app().theme.text_muted)
-        tip = Label(text=localized(case["tip"]), font_size="13sp", halign="left",
-                    valign="middle", color=_app().theme.text_faint)
-        for w in (name, formula, tip):
-            _autofit(w)
-            info.add_widget(w)
+        info = BoxLayout(orientation='vertical', size_hint_y=None, spacing=m.h(5),
+                         pos_hint={'center_y': .5})
+        info.bind(minimum_height=info.setter('height'))
+        for role, text in zip(('case', 'formula', 'tip'), case_text(case)):
+            info.add_widget(LessonLabel(role, text))
 
-        def _sync(*_a):
-            info.height = name.height + formula.height + tip.height + 2 * 2
-            row.height = max(m.h(120), info.height + 8)
+        def sync_height(*_):
+            row.height = max(thumb, info.height) + 2 * inset
 
-        for w in (name, formula, tip):
-            w.bind(texture_size=_sync)
-        _sync()
-        # 整行可点击
+        info.bind(height=sync_height)
+        sync_height()
         row.bind(on_touch_down=self._row_press)
         row.bind(on_touch_up=lambda inst, touch, s=si, c=ci: self._row_touch(
             inst, touch, s, c,steps))

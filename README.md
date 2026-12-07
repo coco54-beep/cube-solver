@@ -4,6 +4,32 @@
 
 [Windows and Android downloads](https://github.com/coco54-beep/cube-solver/releases/latest) · [中文技术说明](README.zh-CN.md) · [日本語](README.ja.md) · [Source code](https://github.com/coco54-beep/cube-solver)
 
+## Source updates after 1.2.43
+
+These changes are on `main`. The desktop results below are from independently entered positions with full solution replay.
+
+- **Three-layer face-turning octahedron (FTO).** A cubing.js formula table shortened 7 of 8 full scrambles. Two examples went from 140 to 97 moves and from 115 to 93 moves. [Table source](solver/data/external_polyhedral_tables_notice.txt)
+- **Three-layer Megaminx.** A 335 KB last-layer table shortened 4 of 6 last-layer positions, with the largest improvement from 42 to 34 moves. All 8 full-scramble samples kept the same move count. [Table source](solver/data/external_polyhedral_tables_notice.txt)
+- **Standard 6×6–17×17.** Gullicube's 7.4 KB formula table provides a centre-solving candidate. From 12×12 onward it is used for centre endgames. Example solutions went from 404 to 367 moves on 6×6 and from 925 to 920 moves on 9×9. [Table source](solver/data/gullicube_fast6_notice.txt)
+- **Smaller build assets.** Two 4×4 centre tables now store two entries per byte, reducing their combined raw size from 366.80 MB to 57.27 MB. The bundled CJK font shrank from 17.77 MB to 10.59 MB. Android packaging strips native debug symbols and removes dependency test files. [Packaging details](docs/optional-solver-data.md)
+
+## 1.2.43 update
+
+- Improved centre and edge pairing routes for standard 4×4, 5×5 and larger cubes.
+- Shortened solutions for Pentacle, Ancient Coin, Coin Tetrahedron and other shape mods, and expanded the search for difficult Camouflage 3×3 inputs.
+- Updated solvers and offline data for Megaminx, Football, icosahedral puzzles, Drum, Mixup and Tangram.
+
+[1.2.43 release notes](docs/release-1.2.43.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.43/cubesolver-1.2.43-arm64-v8a-debug.apk) · [Windows x64 portable ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.43/CubeSolver-1.2.43-windows-x64.zip)
+
+## 1.2.42 update
+
+- Mixup Plus 3×4×4 solves from entered piece positions and colours, including flat shells with misaligned internal cuts.
+- Improved standard and irregular puzzle solvers, playback angles, timing and pause behaviour. [1.2.42 release notes](docs/release-1.2.42.md)
+
+## 1.2.41 update
+
+- Calibrated four dodecahedral models against Fcubes, fixed duplicate vertices at 4×4 rhombic cut intersections and refreshed the four catalogue thumbnails. [1.2.41 release notes](docs/release-1.2.41.md)
+
 ## 1.2.40 update
 
 - Hexagram now records legal turns and verifies their inverse before solving; scrambled-then-manually-twisted states survive save/reload.
@@ -63,7 +89,7 @@
 
 ## Optional solver data
 
-Large optional solver tables are published as GitHub Release assets instead of requiring every package to embed them. Download links and the current data tag are documented in [docs/optional-solver-data.md](docs/optional-solver-data.md).
+Active tables ship with the app for offline solving. Some retired tables remain available as separate downloads for development. [Solver data and download links](docs/optional-solver-data.md)
 
 ## 1.2.30 update
 

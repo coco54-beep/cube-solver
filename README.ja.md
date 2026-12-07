@@ -4,6 +4,32 @@
 
 [Windows / Android 版](https://github.com/coco54-beep/cube-solver/releases/latest) · [English](README.md) · [中文技术说明](README.zh-CN.md) · [ソースコード](https://github.com/coco54-beep/cube-solver)
 
+## 1.2.43 以降のソース更新
+
+以下の変更は `main` に反映されています。手数は、状態を入力し直して解法全体の再生を確認したデスクトップでの測定結果です。
+
+- **3 層面回転八面体（FTO）**に cubing.js の手順表を追加しました。全体を混ぜた 8 件中 7 件で手数が減り、2 件では 140 手から 97 手、115 手から 93 手になりました。[データの出典](solver/data/external_polyhedral_tables_notice.txt)
+- **3 層メガミンクス**に約 335 KB の最終層テーブルを追加しました。最終層の 6 件中 4 件で短縮し、最大で 42 手から 34 手になりました。全体を混ぜた 8 件では手数は同じでした。[データの出典](solver/data/external_polyhedral_tables_notice.txt)
+- **標準 6×6～17×17** のセンター解法に gullicube の 7.4 KB の手順表を追加しました。12×12 以上ではセンターの仕上げに使用します。6×6 で 404 手から 367 手、9×9 で 925 手から 920 手になった例があります。[データの出典](solver/data/gullicube_fast6_notice.txt)
+- **ビルド用データの軽量化。** 4×4 のセンターテーブル 2 枚は 1 バイトに 2 項目を格納し、合計 366.80 MB から 57.27 MB になりました。同梱の CJK フォントは 17.77 MB から 10.59 MB に縮小し、Android ビルドではネイティブのデバッグシンボルと依存ライブラリのテストファイルを除きます。[パッケージングの詳細](docs/optional-solver-data.md)
+
+## 1.2.43 の更新
+
+- 標準 4×4、5×5 および高次キューブのセンターとエッジの解法を改善しました。
+- Pentacle、Ancient Coin、Coin Tetrahedron などの手数を短縮し、Camouflage 3×3 の難しい状態に対する探索を拡張しました。
+- メガミンクス、Football、二十面体、戦鼓、Mixup、Tangram などの解法とオフラインデータを更新しました。
+
+[1.2.43 リリースノート](docs/release-1.2.43.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.43/cubesolver-1.2.43-arm64-v8a-debug.apk) · [Windows x64 ポータブル ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.43/CubeSolver-1.2.43-windows-x64.zip)
+
+## 1.2.42 の更新
+
+- Mixup Plus 3×4×4 は入力されたピースの位置と色から解きます。外形が平らでも内部の切れ目が揃っていない状態に対応しました。
+- 標準・変形キューブの解法と、再生時の回転角度、速度、一時停止を改善しました。[1.2.42 リリースノート](docs/release-1.2.42.md)
+
+## 1.2.41 の更新
+
+- Fcubes を参照して 4 種類の十二面体モデルを調整し、4×4 菱形十二面体のカット交点での頂点の重複を修正しました。4 種類の画像も更新しました。[1.2.41 リリースノート](docs/release-1.2.41.md)
+
 ## 1.2.40 の更新
 
 - 六角星ピラミッドは合法な回転履歴を記録し、逆手順を検証してから求解します。スクランブル後の手動回転や保存・復元後も解けます。
@@ -61,9 +87,9 @@
 [1.2.31 リリースノート](docs/release-1.2.31.md)
 
 
-## Optional solver data
+## 解法データ
 
-Large optional solver tables are published as GitHub Release assets instead of requiring every package to embed them. Download links and the current data tag are documented in [docs/optional-solver-data.md](docs/optional-solver-data.md).
+使用中の解法テーブルはアプリに同梱され、オフラインで利用できます。開発用として、廃止された一部のテーブルも個別にダウンロードできます。[データの詳細とダウンロード](docs/optional-solver-data.md)
 
 ## 1.2.30 の更新
 

@@ -4,6 +4,32 @@
 
 [下载 Windows / Android 版](https://github.com/coco54-beep/cube-solver/releases/latest) · [English technical overview](README.md) · [日本語](README.ja.md) · [源代码](https://github.com/coco54-beep/cube-solver)
 
+## 1.2.43 之后的源码更新
+
+以下改动已进入 `main`。步数来自桌面端重新录入的状态，均通过完整求解回放。
+
+- **三阶转面八面体（FTO）**接入 cubing.js 公式表，8 组整颗打乱中 7 组缩短，其中两组从 140 步降到 97 步、从 115 步降到 93 步。[表的来源](solver/data/external_polyhedral_tables_notice.txt)
+- **三阶五魔方**接入约 335 KB 的末层表。6 组末层状态中 4 组缩短，最多从 42 步降到 34 步。8 组整颗打乱的步数持平。[表的来源](solver/data/external_polyhedral_tables_notice.txt)
+- **普通六到十七阶**接入 gullicube 的 7.4 KB 中心公式表，十二阶起用于中心块收尾。六阶和九阶各有一组分别从 404 步降到 367 步、从 925 步降到 920 步。[表的来源](solver/data/gullicube_fast6_notice.txt)
+- **构建瘦身。** 两张四阶中心表改为每字节存两项，原始文件合计从 366.80 MB 降到 57.27 MB。随包中文字体从 17.77 MB 降到 10.59 MB，Android 打包还会移除原生调试符号和依赖库测试文件。[打包数据说明](docs/optional-solver-data.md)
+
+## 1.2.43 更新
+
+- 改进普通四阶、五阶及高阶的中心块整理和配棱路线。
+- 缩短五角星、古钱币、硬币四面体等异形魔方的解法，扩大迷彩三阶难局的搜索范围。
+- 更新五魔方、足球、二十面体、战鼓、混合魔方和七巧板等系列的求解算法和离线数据。
+
+[1.2.43 更新说明](docs/release-1.2.43.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.43/cubesolver-1.2.43-arm64-v8a-debug.apk) · [Windows x64 便携 ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.43/CubeSolver-1.2.43-windows-x64.zip)
+
+## 1.2.42 更新
+
+- Mixup Plus 3×4×4 可从录入的块位和颜色求解，能处理外壳已平整但内部切缝仍未对齐的状态。
+- 改进普通和异形魔方的求解，以及回放转角、速度和暂停行为。[1.2.42 更新说明](docs/release-1.2.42.md)
+
+## 1.2.41 更新
+
+- 按 Fcubes 校准四款十二面体模型，修复四阶十二菱面切缝交点的重复顶点，并更新四款目录缩略图。[1.2.41 更新说明](docs/release-1.2.41.md)
+
 ## 1.2.40 更新
 
 - 六角星金字塔记录合法转动并验证逆过程；打乱后手动扭转、保存恢复后仍能求解。
@@ -61,9 +87,9 @@
 [1.2.31 更新说明](docs/release-1.2.31.md)
 
 
-## Optional solver data
+## 求解数据
 
-Large optional solver tables are published as GitHub Release assets instead of requiring every package to embed them. Download links and the current data tag are documented in [docs/optional-solver-data.md](docs/optional-solver-data.md).
+在用的求解表随应用打包，支持离线求解。部分已退役的旧表仍可单独下载，供开发使用。[数据说明与下载链接](docs/optional-solver-data.md)
 
 ## 1.2.30 更新
 

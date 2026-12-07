@@ -1,0 +1,7 @@
+Gullicube fast6.cls by Tomas Rokicki, distributed here under GPL-3.0-or-later.
+The license applies to the data as specified in the upstream README. See the
+project's LICENSE file for the GPL v3 text.
+
+Unmodified data from commit 7765cfd81ebcaeec83d67b822a43547ff0a95c1c
+https://github.com/rokicki/gullicube/blob/7765cfd81ebcaeec83d67b822a43547ff0a95c1c/data/fast6.cls
+https://github.com/rokicki/gullicube/blob/7765cfd81ebcaeec83d67b822a43547ff0a95c1c/README.md#license

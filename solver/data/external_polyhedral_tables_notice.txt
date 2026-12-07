@@ -1,0 +1,31 @@
+FTO stabilizer chain from cubing.js, by the js.cubing.net team.
+Distributed under GPL-3.0-or-later. See the project's LICENSE for the GPL text.
+The fixed-frame data omits the first-stage formulas containing a whole rotation.
+https://github.com/cubing/cubing.js/blob/5c3e88cc9fd94195ef1437533a4d6faf665ec50b/src/cubing/search/inside/solve/puzzles/dynamic/sgs-unofficial/fto.sgs.ts
+https://github.com/cubing/cubing.js/blob/5c3e88cc9fd94195ef1437533a4d6faf665ec50b/LICENSE-GPL.md
+
+Megaminx last-layer lookup from Nei Chen. The packed copy retains the two
+lookup arrays and converts the source formulas to native inverse face turns.
+https://github.com/neichen/cube-solver/blob/1e8fa85acd1012e0a7d01616990e7be39ba21028/puzzles/megaminx/megaminx-ll.json
+
+MIT License
+
+Copyright (c) 2026 Nei Chen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

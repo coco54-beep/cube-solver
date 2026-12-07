@@ -692,10 +692,12 @@ def solve_polyhedral(cube,cancel=None,progress=None,*,minx_budget=None):
     from solver.solution_loops import shorten_polyhedral_word
     solution = shorten_polyhedral_word(cube, solution, cancel)
     if third_order_minx and (minx_budget is None or minx_budget > 0):
+        from solver.megaminx_last_layer import shorten_last_layer
         from solver.megaminx_routes import finish_reflected, finish_tail
         solution = finish_tail(cube, solution, cancel, progress)
         if minx_budget is None:
             solution = finish_reflected(cube, solution, cancel, progress)
+        solution = shorten_last_layer(cube, solution, cancel)
     return solution
 
 

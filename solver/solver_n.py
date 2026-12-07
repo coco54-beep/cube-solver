@@ -655,6 +655,23 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
             for trial in joint_wings:
                 prepare_batches(*trial)
                 batches.append(trial)
+            fast6_batch = None
+            if batch_centers and plain_high_order:
+                try:
+                    from solver.nxn_center_batches import prepare_centres
+                    from solver.nxn_gullicube import prepare_fast6_centres
+
+                    # Wide-slice search handles heavily mixed centres on high orders.
+                    leading, prepared = prepare_fast6_centres(
+                        work, cancel, endgame_only=work.n >= _WIDE_CENTRE_MIN_ORDER)
+                    if leading:
+                        tail, prepared = prepare_centres(prepared, cancel, expanded=True)
+                        preparation = _compress(leading + tail, work.n, inner_turns=True)
+                        fast6_batch = (prepared, all_moves + preparation, stages + [
+                            SolveStage('nxn_centers', 'nxn.solving.centers', preparation)])
+                except (ImportError, OSError, ValueError):
+                    pass
+            centre_batches = batches + [fast6_batch] if fast6_batch else batches
             for k,positions in enumerate(centers):
                 cancel()
                 emit('nxn.solving.centers',.5+.46*k/max(1,len(centers)),i=k+1,total=len(centers))
@@ -675,7 +692,7 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
                         cancel();alternate_work.apply_move(move)
                 alternate_moves.extend(other)
                 alternate_stages.append(SolveStage('nxn_centers','nxn.solving.centers',other))
-                for batch_work, batch_moves, batch_stages in batches:
+                for batch_work, batch_moves, batch_stages in centre_batches:
                     remaining = center_atoms(batch_work, positions, cancel, inner_turns=True,
                                              weighted_labels=True)
                     short = player_moves(remaining)
@@ -716,6 +733,15 @@ def _solve_nxn(cube, cancel_event=None, progress_callback=None,short_shape_cente
                         reordered = _reorder_centre_stages(route_stages, len(centers), work.n, cancel)
                         if reordered is not None and len(reordered[0]) < len(moves):
                             centre_candidates.append(reordered)
+                    centre_candidates.sort(key=lambda candidate: len(candidate[0]))
+                if fast6_batch:
+                    _, fast6_moves, fast6_stages = fast6_batch
+                    compact_fast6 = _compress(fast6_moves, work.n, inner_turns=True)
+                    if work.n >= _WIDE_CENTRE_MIN_ORDER and len(compact_fast6) <= len(centre_candidates[1][0]):
+                        reordered = _reorder_centre_stages(fast6_stages, len(centers), work.n, cancel)
+                        if reordered is not None and len(reordered[0]) < len(compact_fast6):
+                            compact_fast6, fast6_stages = reordered
+                    centre_candidates.append((compact_fast6, fast6_stages))
                     centre_candidates.sort(key=lambda candidate: len(candidate[0]))
             elif alternate_work.is_solved() and len(alternate_moves)<len(baseline_moves):
                 all_moves[:]=alternate_moves

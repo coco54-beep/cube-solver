@@ -208,6 +208,43 @@ def test_perpendicular_centre_preparation_preserves_wings_and_fixed_centres(n, b
                if len(piece.stickers) != 1 or sum(value != 0 for value in p) == 1)
 
 
+@pytest.mark.parametrize('n', (6, 9, 17))
+def test_fast6_layouts_preserve_exact_cubie_permutations(n):
+    from solver.nxn_gullicube import _layouts, _templates
+
+    positions, layouts = _layouts(n)
+    _, destinations, sources, words, _ = _templates()
+    solved = CubeN.solved(n)
+    sample = random.Random(73).sample(range(len(words)), 12)
+    for mapped, turns in layouts:
+        for i in sample:
+            replay = solved.clone()
+            replay.apply_moves(turns[move] for move in words[i])
+            actual = {p: piece.home for p, piece in replay.cubies.items()
+                      if piece != solved.cubies[p]}
+            expected = {positions[mapped[dest]]: positions[mapped[src]]
+                        for dest, src in zip(destinations[i], sources[i]) if dest != src}
+            assert actual == expected
+
+
+def test_fast6_high_order_endgame_uses_the_entered_colours():
+    from solver.nxn_gullicube import _layouts, _templates, prepare_fast6_centres
+
+    n = 17
+    _, layouts = _layouts(n)
+    _, _, _, words, _ = _templates()
+    _, turns = layouts[-1]
+    cube = CubeN.solved(n)
+    cube.apply_moves(turns[move] for move in words[0])
+    entered = CubeN(facelets_to_cubies(cubies_to_facelets(cube.cubies, n), n), n)
+    assert not entered.is_solved()
+
+    moves, prepared = prepare_fast6_centres(entered, lambda: None, endgame_only=True)
+    assert moves and prepared.is_solved()
+    entered.apply_moves(moves)
+    assert entered.cubies == prepared.cubies
+
+
 def test_centre_batch_with_middle_and_opposite_slices_preserves_fixed_pieces():
     from itertools import product
     from cube.coordinates import coord_values, get_d_maxc

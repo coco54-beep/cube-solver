@@ -233,13 +233,17 @@ def alternate_core_routes(cube,cancel=None,limit=5):
 
 
 def solve_three_layer_fto(cube, cancel=None, progress=None):
+    from solver.fto_sgs import solve_candidate
     from solver.polyhedral_reduction import solve_tetrahedral
     from solver.solution_loops import shorten_polyhedral_word
 
     prefix=solve_prepared_core(cube,cancel,progress)
     best=solve_tetrahedral(cube,cancel,progress)
-    if prefix is None or len(best)<=32:
+    if len(best)<=32:
         return best
+    table_word = solve_candidate(cube, cancel)
+    if prefix is None:
+        return min(best, table_word, key=len) if table_word is not None else best
     best=shorten_polyhedral_word(cube,best,cancel)
     routes=[prefix]
     routes.extend(tuple(word) for _,word in alternate_core_routes(cube,cancel) if tuple(word)!=prefix)
@@ -252,7 +256,7 @@ def solve_three_layer_fto(cube, cancel=None, progress=None):
         candidate=shorten_polyhedral_word(cube,candidate,cancel)
         if len(candidate)<len(best):
             best=candidate
-    return best
+    return min(best, table_word, key=len) if table_word is not None else best
 
 
 def solve_jewel(cube, cancel=None, progress=None):

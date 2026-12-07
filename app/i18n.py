@@ -80,10 +80,9 @@ CATALOG = {
         "help.close": "关闭",
         "help.select.title": "选择魔方",
         "help.select.body":
-            "首页用卡片选择魔方：2–5 阶、N 阶（6–17），以及「异形魔方」。\n"
-            "异形目录包含转棱系列（四面体、二十面体、Blossom、四叶草、八叶花）、\n"
-            "SQ 系列、镜面/鬼魔/斜转终极/空心五魔方等；每种都有示意图，\n"
-            "均已接入录入、求解与 3D 回放。随时点底部的「使用说明」可回到本页。",
+            "首页按顺序提供 2、3、4、5 阶魔方、N 阶魔方和异形魔方。\n"
+            "N 阶入口可选 6–17 阶；异形目录按类型和阶数选择，每种魔方都有示意图。\n"
+            "列出的异形魔方均已接入录入与求解；首页底部的搜索可按名称快速查找。",
         "help.input.title": "录入布局",
         "help.input.body":
             "在展开图上逐格点色即可录入每个面的颜色：先从六色选择器选好颜色，\n"
@@ -106,7 +105,7 @@ CATALOG = {
         "help.icons_playback.body":
             "双左箭头：跳到还原开始；左箭头：后退一步；右箭头：前进一步；双右箭头：跳到还原完成。\n"
             "播放三角形：自动播放步骤；暂停图标：暂停播放。环形箭头：恢复 3D 视角；返回箭头：回到录入页。\n"
-            "播放速度和步骤停留时间通过旁边的滑杆调整。",
+            "播放速度和步骤停留时间通过旁边的滑杆调整；底部的「镜头跟随」控制回放时视角自动跟随的速度。",
         "help.solve.title": "一键求解",
         "help.solve.body":
             "录入完成后点「开始求解」，程序会在后台计算还原步骤，\n"
@@ -119,21 +118,23 @@ CATALOG = {
         "help.demo.body":
             "演示目录按阶数收录了标准方法：2 阶分层法、3 阶七步法、\n"
             "4 阶与 5 阶降阶法。5 阶部分只讲它与 4 阶的不同：\n"
-            "中心是 3×3（带固定中心块），每条棱由中棱加两块翼棱组成。",
+            "中心是 3×3（带固定中心块），每条棱由中棱加两块翼棱组成。\n"
+            "异形魔方的演示页还提供「学习路线」，按章节讲解四叶草金字塔、\n"
+            "五魔球、菱形斜转、Jewel FTO、Rua、菱形/水晶金字塔等解法。",
         "help.formula.title": "进阶公式库",
         "help.formula.body":
-            "首页底部的 Σ 进入公式库：离线收录 2 阶、3 阶、SQ1、斜转、金字塔、\n"
-            "三阶五魔方的进阶公式（43 个公式集、6060 个情况），\n"
-            "可按阶段、前提和关键字搜索，并在 3D 模型上演示。",
+            "首页底部的 Σ 进入公式库：离线收录 2–5 阶、SQ1、斜转、金字塔、\n"
+            "三阶五魔方的进阶公式（43 个公式集、6060 个情况，含 4/5 阶 parity、\n"
+            "最后两中心/两棱），可按阶段、前提和关键字搜索，并在 3D 模型上演示。",
         "help.practice.title": "公式练习",
         "help.practice.body":
             "在公式库或练习页选择公式集与阶数即可练习：随机对位、可选常用公式、\n"
             "记录学习状态并优先出薄弱情况，支持 OK/+2/DNF 与 ao5/ao12。",
         "help.camera.title": "拍照识别",
         "help.camera.body":
-            "首页或输入页点相机图标：把魔方一个整面正对取景框拍照（或导入照片），\n"
-            "识别后在小模型上修正并应用。Android 用系统照片选择器，无需相册权限；\n"
-            "支持到五阶及部分异形。",
+            "在首页底部点相机图标（部分异形录入页也有拍照入口）：\n"
+            "把魔方一个整面正对取景框拍照或导入照片，识别后在小模型上修正并应用。\n"
+            "Android 用系统照片选择器，无需相册权限；支持到五阶及部分异形。",
         "help.theme.title": "设置",
         "help.theme.body":
             "在首页进入「设置」，可切换 主题（自动 / 浅色 / 深色）与 语言（简中 / English / 日本語），\n"
@@ -145,10 +146,10 @@ CATALOG = {
             "小写（如 r u）表示宽层（一次转多层），4/5 阶降阶法常用。",
         "help.algo.title": "求解原理（进阶）",
         "help.algo.body":
-            "2 阶与 3 阶用两阶段算法（Kociemba）求解，力求步数少；\n"
+            "2 阶用双向相遇搜索（角块状态），3 阶用两阶段算法（Kociemba），都力求步数少；\n"
             "4 阶与 5 阶用降阶法：先还原中心块，再配对棱块，最后当作三阶还原。\n"
-            "注：5 阶遇到特别复杂的随机打乱时，配棱阶段未必能完整还原，\n"
-            "此时会提示失败，而不会给出错误解法。\n"
+            "5 阶会比较多条配棱与收尾路线，并对完整解法做回放校验；\n"
+            "若极端局面仍无法完成，会提示失败，而不会给出错误解法。\n"
             "异形魔方按几何使用专用求解器（转棱、SQ、镜面斜转、斜转终极、花瓣宏等），\n"
             "解法会完整回放验证后再展示。",
 
@@ -305,11 +306,10 @@ CATALOG = {
         "help.close": "Close",
         "help.select.title": "Choose a puzzle",
         "help.select.body":
-            "Pick from the home cards: 2–5, N×N (6–17), or Shape Mods.\n"
-            "The irregular catalog includes the edge-turning series (tetrahedron,\n"
-            "icosahedron, Blossom, Clover, Eight-petals), the SQ family, Mirror/Ghost/\n"
-            "Skewb Ultimate/Void Megaminx and more. Every listed puzzle has a thumbnail\n"
-            "and supports input, solving and 3D playback. Use Help below anytime.",
+            "The home page lists 2–5 cubes, N×N (6–17), then the shape-mod catalog.\n"
+            "Choose an order from 6 to 17 under N×N; the shape-mod catalog is chosen by type and order,\n"
+            "each with a thumbnail. Every listed irregular puzzle supports input and solving;\n"
+            "use the Search button at the bottom of Home to find a puzzle by name.",
         "help.input.title": "Enter the layout",
         "help.input.body":
             "Tap cells to set each facelet's color: first pick a color from the "
@@ -332,7 +332,7 @@ CATALOG = {
         "help.icons_playback.body":
             "Double-left: jump to the beginning; left: step back; right: step forward; double-right: jump to the solved state.\n"
             "Play triangle: play steps automatically; pause: pause playback. Circular arrow: reset the 3D view; back arrow: return to input.\n"
-            "Use the nearby sliders to adjust playback speed and how long each step stays on screen.",
+            "Use the nearby sliders for playback speed and step hold time; the Camera Follow slider sets how fast the view follows during playback.",
         "help.solve.title": "One-tap solve",
         "help.solve.body":
             "After entering the layout, press Solve; the solver computes the "
@@ -345,25 +345,27 @@ CATALOG = {
             "and adjust the playback speed and hold time.",
         "help.demo.title": "Tutorial demos",
         "help.demo.body":
-            "The catalog collects standard methods by order: 2×2 layer-by-layer, "
-            "3×3 seven-step,\nand 4×4 / 5×5 reduction. The 5×5 section focuses on "
-            "what differs from 4×4:\ncenters are 3×3 (with a fixed center) and each "
-            "edge has a middle edge plus 2 wings.",
+            "The catalog collects standard methods by order: 2×2 layer-by-layer, 3×3 seven-step,\n"
+            "and 4×4 / 5×5 reduction. The 5×5 section focuses on what differs from 4×4:\n"
+            "centers are 3×3 (with a fixed center) and each edge has a middle edge plus 2 wings.\n"
+            "Irregular-puzzle demo pages also offer a Learning Route covering Clover Pyraminx,\n"
+            "Megaminx Ball, Skewb Rhombic, Jewel FTO, Rua, Pyraminx Diamond/Crystal and more.",
         "help.formula.title": "Advanced formula library",
         "help.formula.body":
-            "Open it from the Σ button at the bottom of Home: an offline catalog for 2×2,\n"
-            "3×3, SQ-1, Skewb, Pyraminx and 3-layer Megaminx (43 sets, 6,060 cases),\n"
-            "searchable by stage, prerequisite and keyword, with 3-D demos.",
+            "Open it from the Σ button at the bottom of Home: an offline catalog for 2×2–5×5,\n"
+            "SQ-1, Skewb, Pyraminx and 3-layer Megaminx (43 sets, 6,060 cases, including\n"
+            "4×4 / 5×5 parity and last-two-centres/edges), searchable by stage, prerequisite\n"
+            "and keyword, with 3-D demos.",
         "help.practice.title": "Formula practice",
         "help.practice.body":
             "Choose a set and order to practise: randomised holds/alignment, favourite\n"
             "algorithms, learning status and weak-case priority, with OK/+2/DNF and ao5/ao12.",
         "help.camera.title": "Photo scan",
         "help.camera.body":
-            "Tap the camera icon on Home or the input page: aim one whole face into the\n"
-            "guide box (or import a photo), fix any uncertain sticker, then apply. Android\n"
-            "uses the system photo picker, so no gallery permission is needed; supported\n"
-            "up to order five and some irregular puzzles.",
+            "Tap the camera icon at the bottom of Home (some irregular input pages also offer photo entry):\n"
+            "aim one whole face into the guide box (or import a photo), fix any uncertain sticker, then apply.\n"
+            "Android uses the system photo picker, so no gallery permission is needed;\n"
+            "supported up to order five and some irregular puzzles.",
         "help.theme.title": "Settings",
         "help.theme.body":
             "Open Settings from the home screen to switch the theme (Auto / Light / Dark) and language\n"
@@ -378,14 +380,13 @@ CATALOG = {
             "at once), common in 4×4 / 5×5 reduction.",
         "help.algo.title": "How it solves (advanced)",
         "help.algo.body":
-            "2×2 and 3×3 use a two-phase algorithm (Kociemba) to keep move counts low;\n"
+            "2×2 uses a bidirectional corner-state search; 3×3 uses a two-phase algorithm (Kociemba),\n"
+            "both aiming for short solutions;\n"
             "4×4 and 5×5 use reduction: solve centers, pair edges, then solve as a 3×3.\n"
-            "Note: for very deep 5×5 scrambles the edge-pairing stage may not "
-            "guarantee a full solution;\nit then reports failure instead of giving "
-            "a wrong solution.\n"
-            "Irregular puzzles use geometry-specific solvers (edge-turning, SQ,\n"
-            "Mirror Skewb, Skewb Ultimate, shortened petal macros); answers are\n"
-            "replayed completely before playback.",
+            "5×5 compares several edge-pairing and finishing routes and replays the complete solution;\n"
+            "if an extreme case still cannot finish, it reports failure instead of a wrong solution.\n"
+            "Irregular puzzles use geometry-specific solvers (edge-turning, SQ, Mirror Skewb,\n"
+            "Skewb Ultimate, shortened petal macros); answers are replayed completely before playback.",
 
         "input.back": "← Back",
         "input.title": "Enter {n}×{n}",
@@ -540,10 +541,10 @@ CATALOG = {
         "help.close": "閉じる",
         "help.select.title": "魔方を選ぶ",
         "help.select.body":
-            "ホーム画面のカードから選びます：2～5段、N×N（6～17）、変形キューブ。\n"
-            "異形カタログには辺回転シリーズ（四面体、二十面体、Blossom、四葉、八花）、\n"
-            "SQシリーズ、ミラー／ゴースト／スキューブアルティメット／空洞メガミンクス\n"
-            "などがあります。各項目に図があり、入力・解法・3D再生に対応しています。",
+            "ホームには2～5段、N×N（6～17）、変形キューブの順に表示されます。\n"
+            "N×Nでは6～17段を選べます。異形カタログは種類と段数で選べ、各項目に図があります。\n"
+            "掲載の異形魔方はいずれも入力と解法に対応しています。\n"
+            "ホーム下部の検索ボタンから名前で探せます。",
         "help.input.title": "配置を入力",
         "help.input.body":
             "セルをタップして各面の色を入力します：先に6色セレクターで色を選び、\n"
@@ -566,7 +567,7 @@ CATALOG = {
         "help.icons_playback.body":
             "二重左矢印：最初へ；左矢印：1手戻る；右矢印：1手進む；二重右矢印：完成状態へ移動します。\n"
             "再生：自動再生；一時停止：再生を止めます。円形矢印：3D視点を戻す；戻る矢印：入力画面へ戻ります。\n"
-            "近くのスライダーで再生速度と各手の表示時間を調整できます。",
+            "近くのスライダーで再生速度と各手の表示時間を調整できます。下部の「カメラ追従」は再生中の視点追従速度を設定します。",
         "help.solve.title": "ワンタップで解く",
         "help.solve.body":
             "入力が終わったら「解く」を押すと、バックグラウンドで解法を計算します。\n"
@@ -579,23 +580,24 @@ CATALOG = {
             "再生速度と停止時間も調整できます。",
         "help.demo.title": "チュートリアル",
         "help.demo.body":
-            "目次には階数ごとの標準的な手順を収録しています：2×2 レイヤー法、"
-            "3×3 七手順法、\n4×4 / 5×5 縮約法。5×5 は 4×4 との違いに注目します——\n"
-            "センターは 3×3（固定センターあり）で、"
-            "各エッジは中エッジ + 2 ウィングの3つで構成されます。",
+            "目次には階数ごとの標準的な手順を収録しています：2×2 レイヤー法、3×3 七手順法、\n"
+            "4×4 / 5×5 縮約法。5×5 は 4×4 との違いに注目します——\n"
+            "センターは 3×3（固定センターあり）で、各エッジは中エッジ + 2 ウィングの3つで構成されます。\n"
+            "異形パズルのデモページには「学習ルート」もあり、四葉ピラミンクス、\n"
+            "メガミンクスボール、スキューブ菱形、Jewel FTO、Rua、菱形／水晶ピラミンクスなどを章ごとに解説します。",
         "help.formula.title": "上級公式集",
         "help.formula.body":
-            "ホーム下部の Σ から開きます。2×2・3×3・SQ1・Skewb・Pyraminx・3段Megaminx の\n"
-            "オフライン公式集（43セット・6,060ケース）。段階・前提・キーワードで検索でき、\n"
-            "3Dで演示します。",
+            "ホーム下部の Σ から開きます。2～5段・SQ1・Skewb・Pyraminx・3段Megaminx の\n"
+            "オフライン公式集（43セット・6,060ケース。4×4 / 5×5 のパリティ、\n"
+            "最後の2センター／2エッジを含む）。段階・前提・キーワードで検索でき、3Dで演示します。",
         "help.practice.title": "公式の練習",
         "help.practice.body":
             "セットと段数を選んで練習：向き・位置合わせの変化、よく使う公式、学習状態、\n"
             "苦手優先、OK/+2/DNF と ao5/ao12 に対応します。",
         "help.camera.title": "写真読み取り",
         "help.camera.body":
-            "ホームまたは入力画面のカメラアイコンをタップ。1面全体をガイド枠に合わせて\n"
-            "撮影（または写真を読み込み）、モデル上で不確かな色を直して適用します。\n"
+            "ホーム下部のカメラアイコンをタップ（一部の異形入力画面にも写真入口があります）。\n"
+            "1面全体をガイド枠に合わせて撮影（または写真を読み込み）、モデル上で不確かな色を直して適用します。\n"
             "Android はシステムの写真選択画面を使うためギャラリー権限は不要で、\n"
             "5段以下と一部の変形に対応します。",
         "help.theme.title": "設定",
@@ -610,12 +612,10 @@ CATALOG = {
             "4×4 / 5×5 の縮約法でよく使います。",
         "help.algo.title": "解法のしくみ（上級）",
         "help.algo.body":
-            "2×2 と 3×3 は二段階アルゴリズム（Kociemba）で手数を抑えます；\n"
-            "4×4 と 5×5 は縮約法：センターを揃え、エッジをペアリングし、"
-            "最後に 3×3 として解きます。\n"
-            "注：5×5 の非常に深いスクランブルでは、エッジのペアリング段階で\n"
-            "完全な解法を保証できない場合があります。その際は誤った解法ではなく"
-            "失敗を通知します。\n"
+            "2×2 は角の状態を双方向探索し、3×3 は二段階アルゴリズム（Kociemba）で手数を抑えます；\n"
+            "4×4 と 5×5 は縮約法：センターを揃え、エッジをペアリングし、最後に 3×3 として解きます。\n"
+            "5×5 は複数のエッジペアリング／仕上げ経路を比較し、完全な解法を再生検証します；\n"
+            "極端な局面で完了できない場合も、誤った解法ではなく失敗を通知します。\n"
             "異形パズルは形状ごとの専用ソルバー（辺回転、SQ、ミラースキューブ、\n"
             "スキューブアルティメット、短縮ペタルマクロなど）を使い、\n"
             "完全な再生検証後に手順を表示します。",

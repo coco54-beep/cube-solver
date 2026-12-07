@@ -16,6 +16,7 @@ These changes are on `main`. The desktop results below are from independently en
 ## 1.2.43 update
 
 - Improved centre and edge pairing routes for standard 4×4, 5×5 and larger cubes.
+- Standard 4×4 also caps its extra search by wall-clock time: typical desktop solves finish in 4–5 s, and slow seeds no longer run past 20 s.
 - Shortened solutions for Pentacle, Ancient Coin, Coin Tetrahedron and other shape mods, and expanded the search for difficult Camouflage 3×3 inputs.
 - Updated solvers and offline data for Megaminx, Football, icosahedral puzzles, Drum, Mixup and Tangram.
 

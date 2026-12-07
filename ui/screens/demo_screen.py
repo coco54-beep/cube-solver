@@ -1,6 +1,7 @@
 """播放公式教学案例，以及从独立打乱状态求解得到的完整还原和阶段演示。"""
 
 from kivy.uix.boxlayout import BoxLayout
+from kivy.clock import Clock
 from ui.widgets.buttons import UIButton, PrimaryButton, ArrowButton
 from kivy.uix.label import Label
 from kivy.uix.screenmanager import Screen
@@ -18,8 +19,9 @@ from renderer.cube_view import CubeView
 from renderer.mastermorphix_view import MastermorphixView
 from renderer.turn import decompose_move
 from cube.mirror import MirrorCube
-from cube.polyhedral import PolyhedralPuzzle
+from cube.polyhedral import PolyhedralPuzzle, turn_degrees
 from renderer.polyhedral_view import PolyhedralView
+from demo.media import DEMO_FOLLOW_RATE, DEMO_HOLD, turn_duration
 from demo.irregular_cases import lessons, token
 from demo.solutions import build_example, inverse_demo_move
 from demo.cases import TEACHING_COLORS
@@ -165,6 +167,7 @@ class DemoScreen(DemoMediaMixin,Screen):
         self._queue = []
         self._busy = False
         self._playing = False
+        self._hold_event = None
         self._init_media()
         self.build_ui()
 
@@ -356,6 +359,7 @@ class DemoScreen(DemoMediaMixin,Screen):
         if self._busy or self._move_index <= 0:
             return
         self._playing = False
+        self._cancel_hold()
         move = _inverse_demo_move(self._moves[self._move_index - 1], self._work)
         self._start_move(move, self._move_index - 1)
 
@@ -363,6 +367,7 @@ class DemoScreen(DemoMediaMixin,Screen):
         if self._busy or self._move_index >= len(self._moves):
             return
         self._playing = False
+        self._cancel_hold()
         self._advance()
 
     def _advance(self):
@@ -376,7 +381,15 @@ class DemoScreen(DemoMediaMixin,Screen):
         self._start_move(self._moves[self._move_index], self._move_index + 1)
 
     def _follow(self,target,begin):
-        follow_turn(self.view,target,begin)
+        follow_turn(self.view,target,begin,rate=DEMO_FOLLOW_RATE)
+
+    def _turn_angle(self, move):
+        """Angle in degrees used by both the live demo and the exported video."""
+        angle = getattr(move, 'angle', None)
+        if angle is None:
+            spec = getattr(getattr(self._work, 'geometry', None), 'spec', None)
+            angle = turn_degrees(move, getattr(spec, 'turn_order', 4))
+        return abs(float(angle))
 
     def _start_move(self, move, target_index):
         if isinstance(move, str) and getattr(self._work, 'standard_notation', False):
@@ -399,7 +412,8 @@ class DemoScreen(DemoMediaMixin,Screen):
             def begin():
                 if self._pending_move is not move:
                     return
-                if self.view.animate_move(move,on_done=self._step_queue,duration=.5/self._playback_speed) is False:
+                duration = turn_duration(self._turn_angle(move), self._playback_speed)
+                if self.view.animate_move(move,on_done=self._step_queue,duration=duration) is False:
                     self._stop()
             self._follow(target,begin)
 
@@ -418,11 +432,30 @@ class DemoScreen(DemoMediaMixin,Screen):
                 self._playing = False
             self._update_controls()
             if self._playing:
-                self._advance()
+                self._schedule_advance()
+
+    def _schedule_advance(self):
+        if DEMO_HOLD <= 0:
+            self._advance()
+            return
+        self._cancel_hold()
+        self._hold_event = Clock.schedule_once(
+            self._after_hold, DEMO_HOLD / max(.01, self._playback_speed))
+
+    def _after_hold(self, _dt):
+        self._hold_event = None
+        if self._playing and not self._busy:
+            self._advance()
+
+    def _cancel_hold(self):
+        event = getattr(self, '_hold_event', None)
+        if event is not None:
+            event.cancel()
+            self._hold_event = None
 
     def _animate_step(self, step):
         if hasattr(self,'move_guide'):self.move_guide.set_move(self._work,step)
-        dur = 0.5 * abs(step.angle) / 90.0/self._playback_speed
+        dur = turn_duration(step.angle, self._playback_speed)
         def begin():
             if not self._busy:
                 return
@@ -439,6 +472,7 @@ class DemoScreen(DemoMediaMixin,Screen):
         self._step_queue()
 
     def _stop(self):
+        self._cancel_hold()
         self._media_stop()
         interrupted = self._busy
         self._playing = False

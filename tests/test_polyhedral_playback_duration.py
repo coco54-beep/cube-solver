@@ -21,3 +21,11 @@ def test_playback_uses_the_model_turn_units(order, amount, degrees):
 
 def test_playback_uses_explicit_alignment_angle():
     assert _playback_duration(PyramidAlignment(-60), 3, 1) == pytest.approx(.35 * 60 / 90)
+
+
+def test_demo_turn_duration_scales_with_angle_and_speed():
+    from demo.media import DEMO_TURN_BASE, DEMO_TURN_MIN, turn_duration
+    assert turn_duration(180) == pytest.approx(DEMO_TURN_BASE * 2)
+    assert turn_duration(90) == pytest.approx(DEMO_TURN_BASE)
+    assert turn_duration(18) == pytest.approx(DEMO_TURN_MIN)
+    assert turn_duration(90, 2) == pytest.approx(turn_duration(90) / 2)

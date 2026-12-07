@@ -1,6 +1,20 @@
 """Shared, complete narration timelines for playback and video export."""
 from demo.cases import localized
 
+# One timing model for the live demo and the exported video.  The base is a
+# little slower than the solve playback (0.35 s per 90°) because teaching
+# demos are meant to be readable; every angle still scales linearly.
+DEMO_TURN_BASE = .5
+DEMO_TURN_MIN = .3
+DEMO_TURN_MAX = 2.4
+DEMO_HOLD = .18
+DEMO_FOLLOW_RATE = 360.
+
+
+def turn_duration(angle, speed=1):
+    return max(DEMO_TURN_MIN,
+               min(DEMO_TURN_MAX, DEMO_TURN_BASE * abs(float(angle)) / 90.)) / max(.01, speed)
+
 
 def course_sections(case):
     parts=case.get('narration_sections')
@@ -28,8 +42,13 @@ def action_duration(cube,move,speed=1):
         else:
             from renderer.turn import decompose_move
             steps=decompose_move(move,cube.n)
-        return sum(.5*abs(step.angle)/90 for step in steps)/speed
-    return .5/speed
+        return sum(turn_duration(step.angle,speed) for step in steps)
+    angle=getattr(move,'angle',None)
+    if angle is None:
+        from cube.polyhedral import turn_degrees
+        spec=getattr(getattr(cube,'geometry',None),'spec',None)
+        angle=turn_degrees(move,getattr(spec,'turn_order',4))
+    return turn_duration(angle,speed)
 
 
 def video_seconds(case,cube,speed=1,voice=True,parts=None):

@@ -133,14 +133,19 @@ def cancel_follow(view):
         view.camera_busy = False
 
 
-def follow_turn(view, target, on_ready):
+def follow_turn(view, target, on_ready, rate=None):
     """Only move the camera when the selected turn points away from it.
 
     This changes display angles, never piece positions or entered colours.
     Centre slices with no preferred side keep the existing camera direction.
+    ``rate`` overrides the user's saved camera-follow speed (degrees/second);
+    the demos use a faster rate so the turn is not preceded by a long pause.
     """
     cancel_follow(view)
-    enabled, rate = preferences()
+    enabled, default_rate = preferences()
+    if rate is None:
+        rate = default_rate
+    rate = max(1., float(rate))
     if not enabled or dot(target, target) < 1e-12:
         on_ready()
         return

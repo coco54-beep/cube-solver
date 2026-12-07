@@ -35,7 +35,40 @@ def describe(cube,move):
     elif getattr(cube,'puzzle_kind',None) in ('time_machine','bean_6','bean_10'):
         from cube.dial_beans import move_origin
         centre=move_origin(cube.puzzle_kind,move)
-    return unit(geometry.spec.axes[move.axis]),math.tau*amount/order,selected,centre,.85
+    axis=unit(geometry.spec.axes[move.axis])
+    # An edge/corner turn carries a whole band of pieces.  Outline the band
+    # faintly and the piece at the axis brightly, so the face is not covered
+    # by a solid-looking outline.
+    focus=None
+    if max(dot(axis,normal) for normal in geometry.spec.normals) < .999:
+        try:
+            focus=max(selected,key=lambda piece: dot(unit(geometry.centres[piece]),axis))
+        except (KeyError,ValueError):
+            focus=None
+    return axis,math.tau*amount/order,selected,centre,.85,focus
+
+
+def _hull(points):
+    """Convex hull of the projected sticker triangles (monotone chain)."""
+    pts = sorted(set(points))
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return ((a[0] - o[0]) * (b[1] - o[1])
+                - (a[1] - o[1]) * (b[0] - o[0]))
+
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
 
 
 class MoveGuide(Widget):
@@ -68,16 +101,45 @@ class MoveGuide(Widget):
         self._drawn=surfaces,stamp
         self.canvas.clear()
         if self.spec is None:return
-        axis,angle,selected,centre,radius=self.spec;v=self.view
-        with self.canvas:
-            Color(1.,.77,.12,.95)
-            if hasattr(v,'_last_quads'):
-                for quad,pos,face in v._last_quads:
-                    if pos in selected:Line(points=[q[k] for q in quad for k in ('x','y')],close=True,width=1.4)
-            elif getattr(v,'cube',None) is not None:
-                for poly,slot in getattr(v,'_polygons',()):
-                    if slot is not None and 0<=slot<len(v.cube.geometry.stickers) and v.cube.geometry.stickers[slot].piece in selected:
-                        Line(points=[q[i]+v.pos[i] for q in poly for i in (0,1)],close=True,width=1.4)
+        axis,angle,selected,centre,radius=self.spec[:5];v=self.view
+        focus=self.spec[5] if len(self.spec)>5 else None
+
+        def draw_quads(pieces,width):
+            for quad,pos,face in v._last_quads:
+                if pos in pieces:
+                    Line(points=[q[k] for q in quad for k in ('x','y')],close=True,width=width)
+
+        def draw_polys(pieces,width):
+            groups={}
+            for poly,slot in getattr(v,'_polygons',()):
+                if (slot is not None and 0<=slot<len(v.cube.geometry.stickers)
+                        and v.cube.geometry.stickers[slot].piece in pieces):
+                    groups.setdefault(slot,[]).extend(poly)
+            for pts in groups.values():
+                outline=_hull(pts)
+                if len(outline)>=3:
+                    Line(points=[value for p in outline
+                                 for value in (p[0]+v.pos[0],p[1]+v.pos[1])],
+                         close=True,width=width)
+
+        rest=selected if focus is None else selected-{focus}
+        if focus is None:
+            with self.canvas:
+                Color(1.,.77,.12,.95)
+                if hasattr(v,'_last_quads'):
+                    draw_quads(rest,1.4)
+                elif getattr(v,'cube',None) is not None:
+                    draw_polys(rest,1.4)
+        else:
+            # An edge/corner turn: outline only the piece at the axis.  The
+            # carried petals are described in the text; outlining all of them
+            # makes the moving band look like one solid highlighted face.
+            with self.canvas:
+                Color(.2,1.,.35,.98)
+                if hasattr(v,'_last_quads'):
+                    draw_quads({focus},2.4)
+                elif getattr(v,'cube',None) is not None:
+                    draw_polys({focus},2.4)
         def project(p):
             if getattr(v,'_last_proj',None):
                 proj=v._last_proj;eye,right,up,forward=proj['basis']

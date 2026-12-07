@@ -13,12 +13,13 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from app.constants import APP_VERSION
 from scripts.bundle_assets import windows_assets, audit, RETIRED_TABLES
+from solver.reduction.center_solver import require_packed_center_tables
 
 def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--skip-build',action='store_true');args=parser.parse_args()
     assert sys.platform=='win32' and struct.calcsize('P')==8,'Build using 64-bit Windows Python'
-    assert (ROOT/'p4_table.bin').stat().st_size>100000000,'Materialise the LFS solver table first'
+    require_packed_center_tables(ROOT)
     output=ROOT/'bin'/f'windows-{APP_VERSION}'
     asset_audit=audit(ROOT)
     if not args.skip_build:

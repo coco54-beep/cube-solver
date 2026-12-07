@@ -10,7 +10,7 @@ Phase A (joint U+D):
 Phase B (sides):
     U/D 还原后, 16 个侧面中心 (F/B/R/L) 各有一个 home 面 (2 bit)。
     共 63,063,000 个状态, 12 个 UD 保持转动。
-    查预生成的 p4_table.bin (mmap + 二分查找) 下降。
+    通过组合排名和 mmap 读取预生成的 p4_table.bin，逐步下降。
 """
 
 import itertools
@@ -22,6 +22,10 @@ from math import comb
 from typing import Callable, Dict, List, Optional, Tuple
 
 from primitives import ALL_CENTERS, MOVES, SLOT_FACE, SLOT_INDEX
+from solver.reduction.side_table import (
+    HEADER, JOINT_MAGIC, LEGACY_MAGIC, PACKED_MAGIC, PackedDistances, nibble_at,
+    STATE_COUNT, packed_size, require_packed_table, side_rank, table_layout,
+)
 
 # Phase A 距离表只读且体积大；按文件路径缓存，避免每个 CenterSolver4 实例
 # （每次 solve_centers / solve_centers_variant 都会新建）重复从磁盘读取。
@@ -39,6 +43,11 @@ for _n in range(25):
 
 JOINT_STATE_COUNT = COMB[(24, 4)] * COMB[(20, 4)]  # 51,482,970
 GOAL = (0xF0 << 24) | 0x0F
+
+
+def require_packed_center_tables(root):
+    require_packed_table(os.path.join(root, 'p4_table.bin'), PACKED_MAGIC, STATE_COUNT)
+    require_packed_table(os.path.join(root, 'joint_dist.bin'), JOINT_MAGIC, JOINT_STATE_COUNT)
 
 
 def rank_comb(positions: List[int], n: int, k: int) -> int:
@@ -412,6 +421,7 @@ class CenterSolver4:
         self.joint_dist_path = os.path.abspath(joint_dist_path)
         self._mm = None
         self._count = 0
+        self._side_format = LEGACY_MAGIC
 
     def close(self) -> None:
         if self._mm is not None:
@@ -426,18 +436,24 @@ class CenterSolver4:
         if not os.path.exists(path):
             raise CenterSolveError(f"Phase-4 table not found: {path}")
         with open(path, "rb") as f:
+            layout = table_layout(f.read(HEADER.size), os.fstat(f.fileno()).st_size)
+            if layout is None:
+                raise CenterSolveError("bad Phase-4 table header or size")
+            self._side_format, self._count = layout
             self._mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-        if self._mm[:4] != b"C4PT":
-            self._mm.close()
-            self._mm = None
-            raise CenterSolveError("bad Phase-4 table header")
-        self._count = struct.unpack_from("<I", self._mm, 4)[0]
 
     def _table_lookup(self, code: int) -> Optional[int]:
+        if self._side_format != LEGACY_MAGIC:
+            rank = side_rank(code)
+            if rank is None:
+                return None
+            if self._side_format == PACKED_MAGIC:
+                return nibble_at(self._mm, rank)
+            return self._mm[HEADER.size + rank]
         lo, hi = 0, self._count - 1
         while lo <= hi:
             mid = (lo + hi) >> 1
-            off = 8 + mid * 5
+            off = HEADER.size + mid * 5
             mcode = struct.unpack_from("<I", self._mm, off)[0]
             if mcode == code:
                 return self._mm[off + 4]
@@ -448,7 +464,7 @@ class CenterSolver4:
         return None
 
     # -- Phase A: 距离表 --
-    def _get_joint_dist(self, progress_callback=None, cancel_event=None) -> bytearray:
+    def _get_joint_dist(self, progress_callback=None, cancel_event=None):
         if self.joint_dist is None:
             loaded = self._try_load_joint_dist()
             if loaded is None:
@@ -462,21 +478,21 @@ class CenterSolver4:
         return self.joint_dist
 
     def _try_load_joint_dist(self):
-        """Load a precomputed joint-distance table (1 byte per state).
-
-        The table is a raw dump of the Phase-A distance array ordered by
-        `combined_to_rank`, with dist[0] == 0 at the goal state. Falls back
-        to None (build via BFS) if missing or the wrong size. Results are
-        cached per path at module level; the table is read-only.
-        """
+        """Load the packed or legacy joint distances read-only, with a shared mapping."""
         path=os.path.realpath(self.joint_dist_path)
         with _JOINT_DIST_LOCK:
             cached=_JOINT_DIST_CACHE.get(path)
             if cached is not None:return cached
             try:
                 with open(path,'rb') as source:
-                    if os.fstat(source.fileno()).st_size!=JOINT_STATE_COUNT:return None
-                    table=mmap.mmap(source.fileno(),0,access=mmap.ACCESS_READ)
+                    size = os.fstat(source.fileno()).st_size
+                    if size == JOINT_STATE_COUNT:
+                        table = mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ)
+                    elif (size == packed_size(JOINT_STATE_COUNT)
+                          and source.read(HEADER.size) == HEADER.pack(JOINT_MAGIC, JOINT_STATE_COUNT)):
+                        table = PackedDistances(mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ))
+                    else:
+                        return None
             except (OSError,ValueError):return None
             _JOINT_DIST_CACHE[path]=table
             # Dropping a cache reference never closes a mapping still owned

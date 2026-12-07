@@ -13,22 +13,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # p4_table.bin (300 MB) lives in Git LFS. Cache the materialized file so
+      # The compact 4x4 table lives in Git LFS. Cache the materialized file so
       # the suite doesn't re-download it (and burn LFS bandwidth) on every run.
       - name: Restore p4_table.bin cache
         id: cache-table
         uses: actions/cache@v4
         with:
           path: p4_table.bin
-          key: p4table-v1
+          key: p4table-packed-${{ hashFiles('p4_table.bin') }}
 
       - name: Fetch p4_table.bin via LFS on cache miss
         run: |
-          if [ "$(wc -c < p4_table.bin)" -lt 1000 ]; then
-            git lfs pull
-            test "$(wc -c < p4_table.bin)" -gt 100000000 || {
-              echo "::error::git lfs pull did not materialize p4_table.bin (expected >100MB, got $(wc -c < p4_table.bin) bytes)"; exit 1; }
+          if [ "$(wc -c < p4_table.bin)" -ne 31531508 ]; then
+            git lfs pull --include=p4_table.bin
           fi
+          test "$(wc -c < p4_table.bin)" -eq 31531508
 
       - uses: actions/setup-python@v5
         with:

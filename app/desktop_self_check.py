@@ -14,9 +14,10 @@ def run(report_path):
     from solver.solver_n import solve_nxn
     from solver.polyhedral import solve_polyhedral
     from solver.minx_plans import orbit_plan
+    from solver.reduction.center_solver import require_packed_center_tables
     results=[]
     root=Path(__file__).resolve().parents[1]
-    assert (root/'p4_table.bin').stat().st_size>100000000
+    require_packed_center_tables(root)
     assert (root/'assets/fonts/NotoSansSC.ttf').is_file()
     assert (root/'ui/kv/app.kv').is_file()
     for n in (3,4,6,17):

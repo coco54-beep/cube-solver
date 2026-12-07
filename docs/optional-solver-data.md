@@ -48,10 +48,22 @@ post-build verification share `scripts/bundle_assets.py`; that script also check
 Android exclusions and verifies that all other `solver/data/*.bin` tables remain
 included. Run `python scripts/bundle_assets.py` for the inventory.
 
-The main remaining assets include `p4_table.bin` (315.32 MB), `joint_dist.bin`
-(51.48 MB), and the ordinary 3×3 two-phase solver's `twophase/` lookup files.
+The main remaining assets include `p4_table.bin` (31.53 MB), `joint_dist.bin`
+(25.74 MB), and the ordinary 3×3 two-phase solver's `twophase/` lookup files.
 These are still used and have not been removed. Camouflage's pattern/endgame
 tables and the new Tangram Extreme shape table are also active.
+
+The 4×4 tables store two entries per byte and use read-only file mappings.
+The side table stores one parent move per state in the sorted order of all
+63,063,000 legal codes. `scripts/compact_p4_table.py SOURCE OUTPUT` accepts the
+legacy sorted keys or the byte-per-state side table. Add `--joint` to convert
+the byte-per-state joint distances. The converter verifies every legacy rank
+and the round trip of every packed value.
+
+Android builds remove native debug symbols and dependency self-tests from the
+bundled Python runtime before Gradle assembles and signs the APK. The bundled
+CJK font fixes the original variable font at its default weight and retains
+its character map.
 
 
 ## 加载和开发资源（2026-10-25）

@@ -41,6 +41,7 @@ android.api = 33
 android.add_src = android_src
 android.extra_manifest_xml = android_src/tts_queries.xml
 android.ndk_api = 26
+p4a.hook = scripts/slim_android_runtime.py
 
 # 图标（如无则跳过）
 # icon.filename = assets/icons/%source.name%.png

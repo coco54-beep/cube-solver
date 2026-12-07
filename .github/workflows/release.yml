@@ -14,21 +14,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # p4_table.bin (300 MB) lives in Git LFS; it must be present so the
+      # The compact p4_table.bin lives in Git LFS; it must be present so the
       # APK ships with the 4x4 solver tables. Cache to avoid re-downloads.
       - name: Restore p4_table.bin cache
         uses: actions/cache@v4
         with:
           path: p4_table.bin
-          key: p4table-v1
+          key: p4table-packed-${{ hashFiles('p4_table.bin') }}
 
       - name: Fetch p4_table.bin via LFS on cache miss
         run: |
-          if [ "$(wc -c < p4_table.bin)" -lt 1000 ]; then
-            git lfs pull
-            test "$(wc -c < p4_table.bin)" -gt 100000000 || {
-              echo "::error::git lfs pull did not materialize p4_table.bin (expected >100MB, got $(wc -c < p4_table.bin) bytes)"; exit 1; }
+          if [ "$(wc -c < p4_table.bin)" -ne 31531508 ]; then
+            git lfs pull --include=p4_table.bin
           fi
+          test "$(wc -c < p4_table.bin)" -eq 31531508
 
       # Signing: buildozer 1.5.0 signs only when the P4A_RELEASE_* env vars are
       # set (it then passes --sign to python-for-android, which signs the APK

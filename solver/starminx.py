@@ -4,7 +4,7 @@ from pathlib import Path
 import json,zlib
 from cube.polyhedral import Move
 from solver.lattice_data import geometry_key
-from solver.polyhedral import identify,inverse_word,simplify,apply_word,piece_orbits
+from solver.polyhedral import identify,inverse,inverse_word,simplify,apply_word,piece_orbits
 
 
 @lru_cache(maxsize=1)
@@ -13,40 +13,12 @@ def asset():
 
 
 def solve_starminx(cube,cancel=None,progress=None):
-    from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
     from solver.solution_loops import shorten_polyhedral_word
 
     best = _solve_starminx(cube, cancel, progress)
-    if len(best) < 128:
-        return shorten_polyhedral_word(cube, best, cancel)
-    goal = [sticker.face for sticker in cube.geometry.stickers]
-    certified = {axes for axes, _ in _turn_rotations(cube.puzzle_kind, cube.n)}
-    rotations = _slot_rotations(cube.puzzle_kind, cube.n)
-    for axes, _, slots in rotations[::max(1, len(rotations)//4)][:4]:
-        if cancel and cancel():
-            raise InterruptedError()
-        if axes not in certified:
-            continue
-        colours = {goal[i]: goal[slot] for i, slot in enumerate(slots)}
-        entered = cube.entered()
-        for i, slot in enumerate(slots):
-            entered.colors[slot] = colours[cube.colors[i]]
-        try:
-            word = _solve_starminx(entered, cancel)
-        except ValueError:
-            continue
-        if len(word) >= len(best):
-            continue
-        old_axis = {new: old for old, new in enumerate(axes)}
-        candidate = tuple(Move(old_axis[m.axis], m.layer, m.amount) for m in word)
-        replay = cube.entered()
-        for move in candidate:
-            if cancel and cancel():
-                raise InterruptedError()
-            replay.apply_move(move)
-        if replay.is_solved():
-            best = candidate
     best = shorten_polyhedral_word(cube, best, cancel)
+    if len(best) < 128:
+        return best
     try:
         preparations = _edge_preparations(cube, cancel)
     except ValueError:
@@ -85,6 +57,9 @@ def _edge_word(state, data, cancel):
 
 
 def _edge_preparations(cube, cancel):
+    """Screen grips and both solve directions before paying for petal reduction."""
+    from heapq import nsmallest
+    from solver.polyhedral_cycle_symmetry import _slot_rotations, _turn_rotations
     from solver.polyhedral_optimize import _atoms
 
     data = asset()
@@ -92,13 +67,46 @@ def _edge_preparations(cube, cancel):
     local = {s: i for i, s in enumerate(slots)}
     g = cube.geometry
     state = _edge_state(cube, slots)
-    routes = set()
+    # Each byte is the current position of one home sticker. Translating all
+    # 72 positions at once avoids constructing thousands of long move lists.
+    chain = [(k, {int(i): (bytes(inverse(record['permutation'])).ljust(256, b'\0'),
+                           len(record['word'])) for i, record in row.items()})
+             for k, row in zip(data['base'], data['transversals']) if len(row) > 1]
+    turns = []
     for move in _atoms(cube):
+        action = g.permutation(move)
+        turns.append((move, bytes(local[action[s]] for s in slots).ljust(256, b'\0')))
+    certified = {axes for axes, _ in _turn_rotations(cube.puzzle_kind, cube.n)}
+    orientations = [(tuple(range(len(g.spec.axes))), tuple(range(len(slots))))]
+    for axes, _, mapping in _slot_rotations(cube.puzzle_kind, cube.n):
+        if axes in certified:
+            orientations.append((inverse(axes), tuple(local[mapping[s]] for s in slots)))
+    proposals = []
+    directions = inverse(state), state
+    for undo, mapping in orientations:
         if cancel and cancel():
             raise InterruptedError()
-        pull = g.inverse_permutation(move)
-        shifted = [state[local[pull[s]]] for s in slots]
-        routes.add(simplify((move,) + _edge_word(shifted, data, cancel), 5))
+        pull = inverse(mapping)
+        for reverse, positions in enumerate(directions):
+            oriented = bytes(mapping[positions[i]] for i in pull)
+            for move, action in turns:
+                shifted = oriented.translate(action)
+                current = shifted
+                cost = 1
+                for slot, row in chain:
+                    record = row.get(current[slot])
+                    if record is None:
+                        raise ValueError('Starminx edge state is unreachable')
+                    permutation, length = record
+                    current = current.translate(permutation)
+                    cost += length
+                proposals.append((cost, shifted, move, reverse, undo))
+    routes = set()
+    for _, shifted, move, reverse, undo in nsmallest(24, proposals, key=lambda row: row[0]):
+        word = (move,) + _edge_word(inverse(shifted), data, cancel)
+        if reverse:
+            word = inverse_word(word, 5)
+        routes.add(simplify((Move(undo[m.axis], m.layer, m.amount) for m in word), 5))
     core = set(slots)
     petals = [i for i in range(len(cube.colors)) if i not in core]
     ranked = []
@@ -110,7 +118,46 @@ def _edge_preparations(cube, cancel):
             work.apply_move(move)
         misplaced = sum(work.colors[s] != g.stickers[s].face for s in petals)
         ranked.append((len(word) + 4 * misplaced, word))
-    return [word for _, word in sorted(ranked, key=lambda row: row[0])[:2]]
+    return [word for _, word in sorted(ranked, key=lambda row: row[0])[:3]]
+
+
+def _petal_cycles(cube, orbit, cancel):
+    """Conjugate a face turn and commute it with a four-turn exchange.
+
+    The two supports meet at one petal. Cyclic shifts and certified rotations
+    give different triples with the same 14-turn cost.
+    """
+    from solver.polyhedral_cycle_symmetry import _turn_rotations
+
+    geometry = cube.geometry
+    rotations = _turn_rotations(cube.puzzle_kind, cube.n)
+    seen = set()
+    for first, second in ((3, 7), (3, 11), (7, 9)):
+        for power in (1, 2, 3, 4):
+            if cancel and cancel():
+                raise InterruptedError()
+            left = (Move(1), Move(0, 0, power), Move(1, 0, 4))
+            right = (Move(first), Move(second, 0, 4), Move(first, 0, 4), Move(second))
+            word = left + right + inverse_word(left, 5) + inverse_word(right, 5)
+            action = apply_word(geometry, word)
+            moved = [s for s, target in enumerate(action) if s != target]
+            if len(moved) != 3:
+                continue
+            start = moved[0]
+            slots = start, action[start], action[action[start]]
+            if not all(geometry.stickers[s].piece in orbit for s in slots):
+                continue
+            for offset, move in enumerate(word):
+                triple = tuple(geometry.stickers[s].piece for s in slots)
+                shifted = word[offset:] + word[:offset]
+                for axes, pieces in rotations:
+                    target = tuple(pieces[p] for p in triple)
+                    key = tuple(sorted(target))
+                    if key not in seen:
+                        seen.add(key)
+                        yield target, tuple(Move(axes[m.axis], m.layer, m.amount) for m in shifted)
+                perm = geometry.permutation(move)
+                slots = tuple(perm[s] for s in slots)
 
 
 def _solve_starminx(cube,cancel=None,progress=None,*,prefix=None):
@@ -144,7 +191,11 @@ def _solve_starminx(cube,cancel=None,progress=None,*,prefix=None):
         position=g.stickers[labels[g.pieces[home][0]]].piece
         destination[local[position]]=local[home]
     if three_cycles(destination):
-        transports=Transports(work,orbit,base,cancel,both_directions=True,primitive=primitive)
+        roots = tuple(_petal_cycles(work, orbit, cancel))
+        if roots:
+            base, primitive = roots[0]
+        transports=Transports(work,orbit,base,cancel,both_directions=True,primitive=primitive,
+                              cycle_roots=roots or None)
         word=orbit_word(transports,orbit,destination,primitive,solution,search_budget=.15)
         word=costed_cycle_word(transports,orbit,destination,primitive,word,solution)
         word=color_orbit_word(work,transports,orbit,primitive,word,solution)

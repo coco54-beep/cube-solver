@@ -518,6 +518,14 @@ def solve_mixup(cube,cancel=None,progress=None):
         candidate = short_prefix + short_tail
         if len(candidate) < len(moves) and _replay_solves(cube, candidate, cancel):
             moves, prefix, tail = candidate, short_prefix, short_tail
+    # A repair that restores the shell first can strand a nearly solved
+    # rectangle in a long pairing sequence. Compare a full-state join.
+    if len(moves) > 10 and len(set(MIXUP_MODELS[cube.puzzle_kind][0])) > 1:
+        from solver.mixup_shell_search import solve_close
+
+        direct = solve_close(cube, cancel)
+        if direct is not None and len(direct) < len(moves):
+            moves, prefix, tail = direct, direct, ()
     stages=[SolveStage('mixup_shape','mixup.restoring',list(prefix)),
             SolveStage('mixup_core'+str(n),'mixup.core'+str(n),list(tail))]
     stage(resume_key,remove=True)

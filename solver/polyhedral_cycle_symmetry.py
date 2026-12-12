@@ -99,7 +99,78 @@ def _turn_rotations(kind, n):
                      slots[permutations[move]]) for move in moves))
 
 
-def cycle_variants(cube, orbit, primitive, protected, cancel=None):
+@lru_cache(maxsize=1)
+def _single_overlap_cycles(kind, n):
+    """Index eight-turn commutators by the three pieces they move.
+
+    Let A be a layer conjugated by one setup turn and B a second layer.
+    When their supports meet only at p, A B A' B' cycles p, B'(p), A'(p).
+    Count a piece as touched even if a turn only changes its orientation.
+    """
+    from solver.polyhedral_optimize import _atoms
+
+    cube = PolyhedralPuzzle(kind, n)
+    geometry = cube.geometry
+    order = geometry.spec.turn_order
+    orbit_of = {p: i for i, orbit in enumerate(piece_orbits(kind, n))
+                if len(orbit) == 60 for p in orbit}
+    permutations = {}
+    powers = {}
+    supports = {}
+    for turn in _atoms(cube):
+        action = geometry.permutation(turn)
+        permutations[turn] = tuple(geometry.stickers[action[slots[0]]].piece
+                                   for slots in geometry.pieces)
+        layer = turn.axis, turn.layer
+        powers.setdefault(layer, []).append(turn)
+        if layer not in supports:
+            supports[layer] = tuple(p for p, slots in enumerate(geometry.pieces)
+                                    if any(action[s] != s for s in slots))
+    masks = {layer: sum(1 << p for p in pieces) for layer, pieces in supports.items()}
+    cycles = {}
+    for setup, forward in permutations.items():
+        backward = permutations[setup.inverse(order)]
+        for first, pieces in supports.items():
+            moved = sum(1 << forward[p] for p in pieces)
+            for second, mask in masks.items():
+                overlap = moved & mask
+                if overlap.bit_count() != 1:
+                    continue
+                p = overlap.bit_length() - 1
+                if p not in orbit_of:
+                    continue
+                roots = cycles.setdefault(orbit_of[p], {})
+                for a in powers[first]:
+                    x = forward[permutations[a][backward[p]]]
+                    for b in powers[second]:
+                        y = permutations[b][p]
+                        if len({p, x, y}) != 3:
+                            continue
+                        # Transports adds inverse cycles automatically.
+                        key = tuple(sorted((p, x, y)))
+                        roots.setdefault(key, ((p, y, x), setup, a, b))
+    return {index: tuple(roots.values()) for index, roots in cycles.items()}
+
+
+def single_overlap_cycles(cube, index, cancel):
+    """Expand only the current orbit's formulas, using the native turn order."""
+    if cancel and cancel():
+        raise InterruptedError()
+    order = cube.geometry.spec.turn_order
+    roots = _single_overlap_cycles(cube.puzzle_kind, cube.n).get(index, ())
+    inverses = {}
+    for i, (triple, setup, a, b) in enumerate(roots):
+        if i % 256 == 0 and cancel and cancel():
+            raise InterruptedError()
+        for move in (setup, a, b):
+            if move not in inverses:
+                inverses[move] = move.inverse(order)
+        # a and b are the inverse turns in the support calculation.
+        undo = inverses[setup]
+        yield triple, (undo, inverses[a], setup, inverses[b], undo, a, setup, b)
+
+
+def cycle_variants(cube, orbit, primitive, protected, cancel=None, *, fixed_layers=()):
     """Find same-length cycle formulas that preserve every protected sticker."""
     geometry = cube.geometry
     order = geometry.spec.turn_order
@@ -108,8 +179,8 @@ def cycle_variants(cube, orbit, primitive, protected, cancel=None):
     guard = np.asarray(protected, dtype=np.intp)
     layers = tuple(dict.fromkeys((move.axis, move.layer) for move in primitive))
     layer_index = {layer: i for i, layer in enumerate(layers)}
-    # Bound the search to prepared commutators with up to three layer turns.
-    if len(layers) > 3:
+    # Vary at most three powers. Longer setups can keep their original turns.
+    if len(set(layers).difference(fixed_layers)) > 3:
         return
     rotations = _turn_rotations(cube.puzzle_kind, cube.n)
     permutations = {}
@@ -119,7 +190,8 @@ def cycle_variants(cube, orbit, primitive, protected, cancel=None):
         a, b, c = cycle
         return min(cycle, (b, c, a), (c, a, b))
 
-    powers_by_axis = (range(1, geometry.spec.order(axis)) for axis, _ in layers)
+    powers_by_axis = ((1,) if layer in fixed_layers else range(1, geometry.spec.order(layer[0]))
+                      for layer in layers)
     for powers in product(*powers_by_axis):
         if cancel and cancel():
             raise InterruptedError()

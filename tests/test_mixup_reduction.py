@@ -449,3 +449,22 @@ def test_deformed_eight_turn_observation_replays_without_history(kind, tmp_path,
     result, = answers
     assert result.success, result.message
     assert cube.clone().apply_moves(result.moves).is_solved()
+
+
+def test_short_rectangular_entry_avoids_long_pairing_detour(tmp_path, monkeypatch):
+    from solver import mixup_shell_search
+    from solver.mixup import solve_mixup
+    from tools.audit_random_input_matrix import enter
+
+    cube, _, _ = enter('mixup_334', 20261209, 8, tmp_path)
+    original = cube.frames
+    assert not cube.history
+    # Exercise the bounded search independently of CI machine speed.
+    monkeypatch.setattr(mixup_shell_search, 'monotonic', lambda: 0.)
+    result = solve_mixup(cube)
+    assert result.success and len(result.moves) <= 10
+    assert result.moves == [move for stage in result.stages for move in stage.moves]
+    replay = cube.clone().apply_moves(result.moves)
+    assert replay.is_solved()
+    replay.apply_moves(move.inverse(8) for move in reversed(result.moves))
+    assert replay.frames == original == cube.frames

@@ -11,7 +11,7 @@ import zlib
 from cube.polyhedral import Move, PolyhedralPuzzle, rotate, dot, unit
 from solver.polyhedral import (apply_word, identify, inverse_word,
                               piece_orbits, simplify)
-from solver.polyhedral_reduction import Transports, costed_cycle_word, orbit_word
+from solver.polyhedral_reduction import Transports, costed_cycle_word, insertion_cycle_word, orbit_word
 from solver.lattice_data import geometry_key
 from solver.nxn_orbits import three_cycles
 
@@ -782,8 +782,22 @@ def solve_icosahedron(cube, cancel=None, progress=None, *, refine=None):
     return best
 
 
+def _centre_exchanges(cube, orbits, index, cancel):
+    """Use short commutators while the affected outer rings are still free."""
+    from solver.polyhedral_cycle_symmetry import cycle_variants
+
+    a, b, future = {
+        7: (Move(0), Move(1, 3), (1, 2, 4, 5, 6)),
+        4: (Move(0, 1), Move(1, 2), (5, 6)),
+    }[index]
+    protected = tuple(s for i, orbit in enumerate(orbits) if i != index and i not in future
+                      for p in orbit for s in cube.geometry.pieces[p])
+    word = a, b, a.inverse(5), b.inverse(5)
+    return tuple(cycle_variants(cube, orbits[index], word, protected, cancel)), protected
+
+
 def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False,extended_edges=False):
-    """Solve core constraints first and each independent sixty-piece orbit."""
+    """Solve core constraints first, then the sixty-piece orbits in order."""
     work=cube.entered()
     g=work.geometry
     identify(work)
@@ -813,8 +827,14 @@ def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False,e
             continue
         macro=core['position_cycles'][str(index)]
         primitive=tuple(Move(*move) for move in macro['word'])
-        transports=Transports(work,orbit,tuple(macro['base']),cancel,both_directions=True,
-                              primitive=primitive)
+        base = tuple(macro['base'])
+        roots = None
+        if cube.n == 5 and index == 7:
+            roots, _ = _centre_exchanges(work, orbits, index, cancel)
+        if roots:
+            base, primitive = roots[0]
+        transports=Transports(work,orbit,base,cancel,both_directions=True,
+                              primitive=primitive,cycle_roots=roots or None)
         if len(g.pieces[orbit[0]])==1:
             # Single-colour core centres have no visible identity, so equivalent
             # cycle splits and processing orders are searched for the shortest
@@ -851,12 +871,16 @@ def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False,e
     record=_cycles().get(str(cube.n))
     if record is None or record['geometry']!=geometry_key(g):
         raise ValueError('The Icosamate solver assets do not match this model')
-    outer_labeled=identify(work)
+    outer_labeled = identify(work) if cube.n != 5 else None
     for stage,(index,orbit) in enumerate(targets.items()):
         if cancel and cancel():
             raise InterruptedError()
         if progress:
             progress(stage,len(targets))
+        # The shorter fifth-order centre exchange can move the next two
+        # rings. Read each ring after the preceding stage has run.
+        if cube.n == 5:
+            outer_labeled = identify(work, only=(index,))
         if len(g.pieces[orbit[0]])==1:
             destination=_optimized_destination(work,g,orbit,outer_labeled)
         else:
@@ -866,21 +890,28 @@ def _solve_icosahedron(cube,cancel=None,progress=None,*,replan_positions=False,e
             continue
         macro=record['cycles'][str(index)]
         primitive=tuple(Move(*move) for move in macro['word'])
+        base = tuple(macro['base'])
         roots = None
-        if cube.n == 5:
-            from solver.polyhedral_cycle_symmetry import cycle_variants
-            slots = {s for p in orbit for s in g.pieces[p]}
-            protected = tuple(s for s in range(len(g.stickers)) if s not in slots)
-            roots = cycle_variants(work, orbit, primitive, protected, cancel)
-        transports=Transports(work,orbit,tuple(macro['base']),cancel,both_directions=True,
+        protected = None
+        if cube.n == 5 and index == 4:
+            roots, protected = _centre_exchanges(work, orbits, index, cancel)
+            if roots:
+                base, primitive = roots[0]
+        if cube.n >= 4 and len(primitive) == 8:
+            from solver.polyhedral_cycle_symmetry import single_overlap_cycles
+            roots = single_overlap_cycles(work, index, cancel)
+        transports=Transports(work,orbit,base,cancel,both_directions=True,
                               primitive=primitive,cycle_roots=roots)
         is_centre = len(g.pieces[orbit[0]]) == 1
         word = orbit_word(transports,orbit,destination,primitive,solution,alternatives=is_centre)
-        if cube.n >= 4:
+        if cube.n == 5:
+            word = insertion_cycle_word(work, transports, orbit, destination, primitive, word, solution)
+        elif cube.n == 4:
             word = costed_cycle_word(transports, orbit, destination, primitive, word, solution, budget=.14)
         if cube.n == 5 and is_centre:
             from solver.polyhedral_reduction import color_orbit_word
-            word = color_orbit_word(work, transports, orbit, primitive, word, solution, budget=.075)
+            word = color_orbit_word(work, transports, orbit, primitive, word, solution,
+                                    budget=.075, protected=protected)
         execute(word)
     if not work.is_solved():
         raise ValueError('Icosamate reduction replay failed')

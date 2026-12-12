@@ -107,8 +107,22 @@ jobs:
           EOF
           pip install --upgrade buildozer Cython
 
-      - name: Build release APK
-        run: buildozer -v android release
+      - name: Build release APK with stable Android tools
+        run: |
+          # Buildozer can select a preview (e.g. 38.0.0rc1) that sdkmanager
+          # cannot install on the stable channel. Use an isolated SDK so the
+          # runner's other build-tools versions can't override this choice.
+          sdk="$RUNNER_TEMP/cubesolver-sdk"
+          mkdir -p "$sdk"
+          cp -R "$ANDROID_HOME/licenses" "$sdk/"
+          api=$(awk '$1 == "android.api" {print $3; exit}' buildozer.spec)
+          test -n "$api"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
+            "platform-tools" "platforms;android-$api" "build-tools;37.0.0"
+          test -x "$sdk/build-tools/37.0.0/aidl"
+          ln -s "$ANDROID_HOME/cmdline-tools/latest" "$sdk/tools"
+          sed -i "/^android.api =/a android.sdk_path = $sdk\\nandroid.skip_update = True" buildozer.spec
+          buildozer -v android release
 
       - name: Publish GitHub Release
         if: steps.signing.outputs.publish == 'true'

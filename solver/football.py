@@ -9,7 +9,8 @@ import numpy as np
 from cube.polyhedral import Move
 from solver.polyhedral import apply_word, identify, inverse, inverse_word, piece_orbits, simplify
 from solver.polyhedral_reduction import (
-    Transports, _minx_centre_word, color_orbit_word, costed_cycle_word, orbit_word, placing_cycle_word,
+    Transports, _minx_centre_word, color_orbit_word, costed_cycle_word, insertion_cycle_word,
+    orbit_word, placing_cycle_word,
 )
 from solver.icosahedron import orientation_vector, relation_coefficients
 from solver.lattice_data import geometry_key
@@ -285,8 +286,11 @@ def _solve_football(cube,cancel=None,progress=None,improve_flips=False,*,cycle_r
         key = bool(alternate), index
         if cycle_roots is not None and protected is not None:
             if key not in cycle_roots:
-                from solver.polyhedral_cycle_symmetry import cycle_variants
-                variants = tuple(cycle_variants(work, orbit, primitive, protected, cancel))
+                from solver.polyhedral_cycle_symmetry import cycle_variants, single_overlap_cycles
+                if len(primitive) == 8:
+                    variants = tuple(single_overlap_cycles(work, index, cancel))
+                else:
+                    variants = tuple(cycle_variants(work, orbit, primitive, protected, cancel))
                 cycle_roots[key] = variants or None
             roots = cycle_roots[key]
         transports = None if transport_cache is None else transport_cache.get(key)
@@ -300,6 +304,9 @@ def _solve_football(cube,cancel=None,progress=None,improve_flips=False,*,cycle_r
         direct = prepare_orbits and bool(alternate) and protected is not None
         if direct:
             candidate = placing_cycle_word(transports, orbit, destination, primitive, word, solution)
+            if cube.n == 5:
+                candidate = insertion_cycle_word(work, transports, orbit, destination, primitive,
+                                                 candidate, solution)
             if candidate is not word:
                 slots = (*protected, *(s for piece in orbit for s in g.pieces[piece]))
                 probe = work.entered()

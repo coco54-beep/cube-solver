@@ -4,6 +4,12 @@
 
 [Windows and Android downloads](https://github.com/coco54-beep/cube-solver/releases/latest) · [中文技术说明](README.zh-CN.md) · [日本語](README.ja.md) · [Source code](https://github.com/coco54-beep/cube-solver)
 
+## 1.2.45 update
+
+Seven polyhedral models now use shorter three-cycle routes. Across six desktop scrambles per model, the five-layer Rayminx averaged 2,284 moves and the five-layer Icosamate averaged 1,368. Mixup and Mixup Plus 3×3×4 and 3×4×4 solved all 16 eight-turn input samples in 6–8 moves. [Benchmarks](reports/optimization/2026-12-12/solver-steps.md)
+
+[Release notes](docs/release-1.2.45.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.45/cubesolver-1.2.45-arm64-v8a-debug.apk) · [Windows x64 ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.45/CubeSolver-1.2.45-windows-x64.zip)
+
 ## 1.2.44 update
 
 - **Consistent demonstrations.** The catalogue and player share lesson wording, typography, and layout. The model keeps its viewport when switching puzzles, and playback progress and the current move stay above the controls. Desktop checks covered 226 catalogue entries and 55 full courses.

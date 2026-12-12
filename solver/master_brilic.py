@@ -68,6 +68,23 @@ def prepared_plan(cube, targets):
     return plan
 
 
+def _stage_cycles(cube, orbit, primitive, protected, cancel):
+    """Only disturb future centres, preserving the core and completed stages."""
+    from solver.polyhedral import inverse_word
+    from solver.polyhedral_cycle_symmetry import cycle_variants
+
+    fixed = ()
+    if len(cube.geometry.pieces[orbit[0]]) == 2 and len(primitive) > 12:
+        # A two-turn setup lets the outer turn meet the inner slice on one
+        # wing. Their commutator may also move centres yet to be solved.
+        setup = (Move(1, 0), Move(0, 1))
+        left = inverse_word(setup, 5) + (Move(0, 0),) + setup
+        right = Move(7, 1)
+        primitive = left + (right,) + inverse_word(left, 5) + (right.inverse(5),)
+        fixed = tuple((m.axis, m.layer) for m in setup)
+    return tuple(cycle_variants(cube, orbit, primitive, protected, cancel, fixed_layers=fixed))
+
+
 def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
     from solver.expanded_polyhedra import validate_expanded
     if cancel and cancel():raise InterruptedError()
@@ -87,7 +104,8 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
             by_face={core.geometry.stickers[s].face:s for s in target}
             for s in slots:core.colors[by_face[g.stickers[s].face]]=work.colors[s]
     original = solve_minx(core,cancel,progress,optimize=False)
-    best = _finish_brilic(cube, plan, targets, core_indices, original, cancel, progress)
+    cycles = {}
+    best = _finish_brilic(cube, plan, targets, core_indices, original, cancel, progress, cycles)
     preferred_prefix = original
     if refine is not None:
         best = refine(best)
@@ -97,7 +115,7 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
             shorter = solve_minx(core, cancel, optimize_budget=1.2)
             if len(shorter) < len(original):
                 preferred_prefix = shorter
-                candidate = _finish_brilic(cube, plan, targets, core_indices, shorter, cancel, None)
+                candidate = _finish_brilic(cube, plan, targets, core_indices, shorter, cancel, None, cycles)
                 if refine is not None:
                     candidate = refine(candidate)
                 if len(candidate) < len(best):
@@ -107,7 +125,7 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
     if len(best) >= 350:
         try:
             candidate = _finish_brilic(cube, plan, targets, core_indices, preferred_prefix,
-                                       cancel, None, prepare=True)
+                                       cancel, None, cycles, prepare=True)
         except ValueError:
             candidate = None
         if candidate is not None:
@@ -119,7 +137,7 @@ def solve_master_brilic(cube,cancel=None,progress=None,*,refine=None):
     return best
 
 
-def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress, *, prepare=False):
+def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress, cycles, *, prepare=False):
     from solver.polyhedral_reduction import Transports,orbit_word,color_orbit_word,costed_cycle_word
     from solver.nxn_orbits import three_cycles
 
@@ -153,8 +171,12 @@ def _finish_brilic(cube, plan, targets, core_indices, prefix, cancel, progress, 
         protected = tuple(s for s in range(len(g.stickers)) if s not in future)
         future.difference_update(s for p in orbit for s in g.pieces[p])
         if not three_cycles(destination):continue
-        roots = None
-        if alternates:
+        if index not in cycles:
+            cycles[index] = _stage_cycles(work, orbit, primitive, protected, cancel)
+        roots = cycles[index] or None
+        if roots:
+            base, primitive = roots[0]
+        elif alternates:
             from itertools import chain
             from solver.polyhedral_cycle_symmetry import rotated_cycles
             rotations = (rotated_cycles(work, trip, formula, cancel)

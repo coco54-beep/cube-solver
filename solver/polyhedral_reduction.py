@@ -986,6 +986,83 @@ def placing_cycle_word(transports, orbit, destination, primitive, fallback, pref
     return word if joined_length(prefix, word, order) < limit else fallback
 
 
+def insertion_cycle_word(cube, transports, orbit, destination, primitive, fallback, prefix):
+    """Insert three-cycles at cheap positions within one orbit's solution.
+
+    All roots must have the same cost. Each insertion places at least one
+    piece and lowers the exact remaining three-cycle count by one. Moving a
+    cycle through a suffix conjugates its three positions by that suffix.
+    """
+    if not fallback:
+        return fallback
+    size = len(orbit)
+    goal = np.arange(size)
+    state = np.array(destination)
+    order = transports.order
+    word = ()
+    g = cube.geometry
+    pulls = {}
+    parents = transports.parents
+    # Each step up the setup tree costs two turns, one on either side.
+    # The setup tree may be only partially expanded. Rank unseen triples
+    # behind known ones and let conjugate() expand the tree if needed.
+    depth = np.full(len(parents), 20, dtype=np.int8)
+    ids = np.flatnonzero(parents >= 0)
+    cursor = ids
+    depth[ids] = 0
+    while True:
+        parent = parents[cursor]
+        if np.array_equal(parent, cursor):
+            break
+        depth[ids] += parent != cursor
+        cursor = parent
+    while np.any(state != goal):
+        if transports.cancel and transports.cancel():
+            raise InterruptedError()
+        wrong = np.flatnonzero(state != goal)
+        x, z = np.repeat(wrong, len(wrong)), np.tile(wrong, len(wrong))
+        y = state[x]
+        triples = np.column_stack((x, y, z))
+        triples = triples[(x != z) & (y != z)]
+        triples = triples[_cycle_splits(state, triples)]
+        if not len(triples):
+            return fallback
+        x, y, z = triples.T
+        placed = (state[y] == z).astype(int) + (state[z] == x)
+        # back[i, p] is the position before word[i:] that ends up at p.
+        back = np.empty((len(word) + 1, size), dtype=np.int32)
+        back[-1] = goal
+        for pos in range(len(word) - 1, -1, -1):
+            move = word[pos]
+            if move not in pulls:
+                action = g.inverse_permutation(move)
+                pulls[move] = np.array([transports.index[g.stickers[action[g.pieces[p][0]]].piece]
+                                        for p in orbit])
+            back[pos] = pulls[move][back[pos + 1]]
+        a, b, c = back[:, x], back[:, y], back[:, z]
+        codes = np.minimum(np.minimum((a*size+b)*size+c, (b*size+c)*size+a), (c*size+a)*size+b)
+        # Prefer short setups, then more placed pieces. Compare actual joins
+        # for a small spread of equally ranked insertion positions.
+        score = depth[codes] * 3 - placed
+        ids = np.flatnonzero(score == score.min())
+        best = None
+        for i in ids[::max(1, len(ids) // 12)][:12]:
+            pos, j = divmod(int(i), len(triples))
+            target = tuple(orbit[k] for k in back[pos, triples[j]])
+            macro = transports.conjugate(target, primitive)
+            left = word[max(0, pos - 12):pos]
+            right = word[pos:pos + 12]
+            extra = len(simplify(left + macro + right, order)) - len(left) - len(right)
+            if best is None or extra < best[0]:
+                best = extra, pos, j, macro
+        _, pos, j, macro = best
+        word = simplify(word[:pos] + macro + word[pos:], order)
+        a, b, c = triples[j]
+        state[a], state[b], state[c] = state[c], state[a], state[b]
+    prefix = simplify(prefix, order)
+    return word if joined_length(prefix, word, order) < joined_length(prefix, fallback, order) else fallback
+
+
 def color_orbit_word(cube,transports,orbit,primitive,fallback,prefix=(),budget=.3,*,
                      protected=None):
     """Plan singleton cycles by colour, retaining the proven labelled plan.
@@ -1352,9 +1429,12 @@ def _finish_minx_orbits(work,orbits,core_orbits,targets,solution,cancel,progress
                 destination[indexes[position]]=indexes[home]
             cycle_roots = None
             if use_variants:
-                from solver.polyhedral_cycle_symmetry import cycle_variants
+                from solver.polyhedral_cycle_symmetry import cycle_variants, single_overlap_cycles
                 protected = tuple(sorted(guarded))
-                cycle_roots = cycle_variants(work, orbit, primitive, protected, cancel)
+                if work.n == 5 and len(primitive) == 8:
+                    cycle_roots = single_overlap_cycles(work, index, cancel)
+                else:
+                    cycle_roots = cycle_variants(work, orbit, primitive, protected, cancel)
                 guarded.update(s for p in orbit for s in g.pieces[p])
             if not three_cycles(destination):
                 continue
@@ -1406,11 +1486,12 @@ def _finish_minx_orbits(work,orbits,core_orbits,targets,solution,cancel,progress
             word = costed_cycle_word(transports, orbit, destination, primitive,
                                      word, solution, budget=.07)
         if work.n == 4 and len(word) >= 36 and len(g.pieces[orbit[0]]) == 1:
-            from solver.polyhedral_cycle_symmetry import cycle_variants
+            from solver.polyhedral_cycle_symmetry import cycle_variants, single_overlap_cycles
 
             slots = {g.pieces[p][0] for p in orbit}
             protected = tuple(s for s in range(len(g.stickers)) if s not in slots)
-            roots = cycle_variants(work, orbit, primitive, protected, cancel)
+            roots = (single_overlap_cycles(work, index, cancel) if len(primitive) == 8 else
+                     cycle_variants(work, orbit, primitive, protected, cancel))
             alternatives = Transports(work, orbit, base, cancel, both_directions=True,
                                       primitive=primitive, cycle_roots=roots)
             proposal = orbit_word(alternatives, orbit, destination, primitive, solution,

@@ -87,7 +87,7 @@ def test_rotated_cycle_can_use_formula_without_setup_turns():
 
 
 def test_brilic_short_stages_preserve_the_already_restored_orbits():
-    from solver.master_brilic import prepared_plan
+    from solver.master_brilic import _stage_cycles, prepared_plan
     from solver.polyhedral import piece_orbits
 
     cube = PolyhedralPuzzle('master_brilic', 3)
@@ -99,12 +99,68 @@ def test_brilic_short_stages_preserve_the_already_restored_orbits():
     future = {s for orbit in targets.values() for piece in orbit for s in geometry.pieces[piece]}
     fixed = set(range(len(geometry.stickers))) - future
     for index, word, base, variants in stages:
-        for trip, formula in ((base, word), *variants):
+        roots = _stage_cycles(cube, targets[index], word, tuple(fixed), None)
+        assert roots and len(roots[0][1]) == (12 if index == 1 else 8)
+        for trip, formula in ((base, word), *variants, *roots[::127]):
             action = apply_word(geometry, formula)
             assert all(action[s] == s for s in fixed)
+            moved = {p for p in targets[index] if any(action[s] != s for s in geometry.pieces[p])}
+            assert moved == set(trip)
             for source, destination in zip(trip, trip[1:] + trip[:1]):
                 assert {action[s] for s in geometry.pieces[source]} == set(geometry.pieces[destination])
+                assert all(action[action[action[s]]] == s for s in geometry.pieces[source])
         fixed.update(s for piece in targets[index] for s in geometry.pieces[piece])
+
+
+@pytest.mark.parametrize('kind,n', [
+    ('icosahedron', 4), ('icosahedron', 5), ('football', 5),
+    ('megaminx', 4), ('megaminx', 5), ('starminx_i', 3),
+])
+def test_short_cycles_move_only_the_advertised_triple(kind, n):
+    from solver.polyhedral import piece_orbits
+    from solver.polyhedral_cycle_symmetry import single_overlap_cycles
+    from solver.starminx import _petal_cycles
+
+    cube = PolyhedralPuzzle(kind, n)
+    g = cube.geometry
+    checked = 0
+    for index, orbit in enumerate(piece_orbits(kind, n)):
+        if len(orbit) != 60:
+            continue
+        petals = kind == 'starminx_i'
+        roots = (_petal_cycles(cube, orbit, None) if petals else
+                 single_overlap_cycles(cube, index, None))
+        for trip, word in tuple(roots)[::251]:
+            assert len(word) == (14 if petals else 8)
+            assert len(set(trip)) == 3 and set(trip) <= set(orbit)
+            action = apply_word(g, word)
+            assert {g.stickers[s].piece for s, t in enumerate(action) if s != t} == set(trip)
+            for source, target in zip(trip, trip[1:] + trip[:1]):
+                assert {action[s] for s in g.pieces[source]} == set(g.pieces[target])
+            assert all(action[action[t]] == s for s, t in enumerate(action))
+            checked += 1
+    assert checked
+
+
+@pytest.mark.parametrize('index,free', [(7, (1, 2, 4, 5, 6)), (4, (5, 6))])
+def test_fifth_order_icosahedron_short_centres_respect_completed_rings(index, free):
+    from solver.icosahedron import _centre_exchanges
+    from solver.polyhedral import piece_orbits
+
+    cube = PolyhedralPuzzle('icosahedron', 5)
+    g = cube.geometry
+    orbits = piece_orbits(cube.puzzle_kind, cube.n)
+    roots, protected = _centre_exchanges(cube, orbits, index, None)
+    assert roots
+    assert set(protected) == {s for i, orbit in enumerate(orbits) if i not in free and i != index
+                              for p in orbit for s in g.pieces[p]}
+    for triple, word in roots:
+        assert len(word) == 4
+        action = apply_word(g, word)
+        assert all(action[s] == s for s in protected)
+        assert {p for p in orbits[index] if action[g.pieces[p][0]] != g.pieces[p][0]} == set(triple)
+        for a, b in zip(triple, triple[1:] + triple[:1]):
+            assert action[g.pieces[a][0]] == g.pieces[b][0]
 
 
 def test_visible_centre_exchange_needs_fewer_cycles_than_hidden_labels():

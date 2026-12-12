@@ -54,9 +54,12 @@ def main():
         expected[relative]=digest(source.read_bytes())
     for folder in ('assets','ui','twophase','demo'):
         for source in (root/folder).rglob('*'):
+            relative = source.relative_to(root).as_posix()
+            if excluded(relative):
+                continue
             if (source.is_file() and (source.suffix in ('.kv','.ttf','.png','.jpg','.json')
                                      or (folder=='twophase' and not source.suffix))):
-                expected[source.relative_to(root).as_posix()]=digest(source.read_bytes())
+                expected[relative]=digest(source.read_bytes())
     verified=[]
     with zipfile.ZipFile(args.apk) as apk:
         assert any(n.startswith('lib/'+args.abi+'/') for n in apk.namelist())

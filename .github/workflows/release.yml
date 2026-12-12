@@ -3,6 +3,7 @@ name: build-apk
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -37,6 +38,7 @@ jobs:
       # reinstalls require uninstalling the old app because the key changes per
       # build).
       - name: Configure release signing
+        if: github.event_name == 'push'
         id: signing
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -82,7 +84,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           release_version=$(python -c 'from app.constants import APP_VERSION; print(APP_VERSION)')
-          test "$RELEASE_TAG" = "v$release_version"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            test "$RELEASE_TAG" = "v$release_version"
+          fi
           printf 'version=%s\n' "$release_version" >> "$GITHUB_OUTPUT"
 
       - name: Cache buildozer toolchain
@@ -107,7 +111,7 @@ jobs:
           EOF
           pip install --upgrade buildozer Cython
 
-      - name: Build release APK with stable Android tools
+      - name: Prepare stable Android tools
         run: |
           # Buildozer can select a preview (e.g. 38.0.0rc1) that sdkmanager
           # cannot install on the stable channel. Use an isolated SDK so the
@@ -120,9 +124,20 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk" \
             "platform-tools" "platforms;android-$api" "build-tools;37.0.0"
           test -x "$sdk/build-tools/37.0.0/aidl"
-          ln -s "$ANDROID_HOME/cmdline-tools/latest" "$sdk/tools"
+          # python-for-android asks avdmanager for targets without --sdk_root.
+          # Keep the command-line tools and both SDK variables in this SDK.
+          mkdir -p "$sdk/cmdline-tools"
+          cp -RL "$ANDROID_HOME/cmdline-tools/latest" "$sdk/cmdline-tools/latest"
+          ln -s cmdline-tools/latest "$sdk/tools"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          "$sdk/cmdline-tools/latest/bin/avdmanager" list target > "$RUNNER_TEMP/targets.txt"
+          grep -E "API level: $api([^0-9]|$)" "$RUNNER_TEMP/targets.txt"
           sed -i "/^android.api =/a android.sdk_path = $sdk\\nandroid.skip_update = True" buildozer.spec
-          buildozer -v android release
+
+      - name: Build Android APK
+        run: buildozer -v android ${{ github.event_name == 'push' && 'release' || 'debug' }}
 
       - name: Publish GitHub Release
         if: steps.signing.outputs.publish == 'true'

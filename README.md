@@ -4,6 +4,12 @@
 
 [Windows and Android downloads](https://github.com/coco54-beep/cube-solver/releases/latest) · [中文技术说明](README.zh-CN.md) · [日本語](README.ja.md) · [Source code](https://github.com/coco54-beep/cube-solver)
 
+## 1.2.46 update
+
+Updated light and dark themes, a more compact puzzle directory, on-demand screens and faster repeat solves for supported polyhedral puzzles.
+
+[Release notes](docs/release-1.2.46.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.46/cubesolver-1.2.46-arm64-v8a-debug.apk) · [Windows x64 ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.46/CubeSolver-1.2.46-windows-x64.zip)
+
 ## 1.2.45 update
 
 Seven polyhedral models now use shorter three-cycle routes. Across six desktop scrambles per model, the five-layer Rayminx averaged 2,284 moves and the five-layer Icosamate averaged 1,368. Mixup and Mixup Plus 3×3×4 and 3×4×4 solved all 16 eight-turn input samples in 6–8 moves. [Benchmarks](reports/optimization/2026-12-12/solver-steps.md)

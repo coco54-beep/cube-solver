@@ -4,6 +4,12 @@
 
 [下载 Windows / Android 版](https://github.com/coco54-beep/cube-solver/releases/latest) · [English technical overview](README.md) · [日本語](README.ja.md) · [源代码](https://github.com/coco54-beep/cube-solver)
 
+## 1.2.46 更新
+
+更新浅色与深色主题，首页分类布局更紧凑。页面按需加载，部分多面体魔方重复求解更快。
+
+[更新说明](docs/release-1.2.46.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.46/cubesolver-1.2.46-arm64-v8a-debug.apk) · [Windows x64 ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.46/CubeSolver-1.2.46-windows-x64.zip)
+
 ## 1.2.45 更新
 
 优化 7 款多面体的换块顺序。桌面端每款测试 6 组打乱，五阶足球平均降至 2284 步，五阶二十面体平均降至 1368 步。普通和 Plus 版 Mixup 3×3×4、3×4×4 共 16 组八步打乱录入样本均在 6–8 步内还原。[测试数据](reports/optimization/2026-12-12/solver-steps.md)

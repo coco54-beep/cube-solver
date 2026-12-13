@@ -4,6 +4,12 @@
 
 [Windows / Android 版](https://github.com/coco54-beep/cube-solver/releases/latest) · [English](README.md) · [中文技术说明](README.zh-CN.md) · [ソースコード](https://github.com/coco54-beep/cube-solver)
 
+## 1.2.46 の更新
+
+ライト・ダークテーマと一覧画面を刷新。画面を必要に応じて読み込み、一部の多面体パズルの再求解を高速化しました。
+
+[リリースノート](docs/release-1.2.46.md) · [Android ARM64 APK](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.46/cubesolver-1.2.46-arm64-v8a-debug.apk) · [Windows x64 ZIP](https://github.com/coco54-beep/cube-solver/releases/download/v1.2.46/CubeSolver-1.2.46-windows-x64.zip)
+
 ## 1.2.45 の更新
 
 7 種の多面体パズルでピースの交換順を改善しました。各モデルをデスクトップで 6 回ずつ検証し、5 層の Rayminx は平均 2,284 手、5 層の Icosamate は平均 1,368 手で復元できました。通常版と Plus 版の Mixup 3×3×4、3×4×4 では、8 手で崩した入力例 16 件すべてを 6～8 手で復元できました。[検証結果](reports/optimization/2026-12-12/solver-steps.md)

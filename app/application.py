@@ -32,6 +32,30 @@ from cube.mastermorphix import MastermorphixCube
 _KV_PATH = os.path.join(os.path.dirname(__file__), "..", "ui", "kv", "app.kv")
 
 
+class _ScreenManager(ScreenManager):
+    """Keep navigation names available without constructing every page."""
+
+    def __init__(self):
+        self.pending = set()
+        super().__init__()
+
+    def has_screen(self, name):
+        return name in self.pending or super().has_screen(name)
+
+    def get_screen(self, name):
+        if name in self.pending:
+            screen = _screen(name)
+            screen.name = name
+            self.pending.remove(name)
+            self.add_widget(screen)
+            return screen
+        return super().get_screen(name)
+
+
+def _loaded(manager, name):
+    return name not in getattr(manager, 'pending', ()) and manager.has_screen(name)
+
+
 class CubeApp(App):
     title = APP_NAME
 
@@ -71,13 +95,12 @@ class CubeApp(App):
         if not self._kv_loaded:
             Builder.load_file(_KV_PATH)
             self._kv_loaded = True
-        sm = ScreenManager()
+        sm = _ScreenManager()
         for name in ("HomeScreen", "InputScreen", "CameraScreen", "MastermorphixScreen", "MirrorScreen", "MorphixTwistScreen", "PolyhedralScreen", "ArticulatedEntryScreen", "MixupInputScreen", "PentacleScreen", "PolyhedralTwistScreen", "PolyhedralPlaybackScreen", "SolvingScreen", "PlaybackScreen",
                      "EdgeJumblingInputScreen", "EdgeJumblingTwistScreen", "CopterInputScreen", "CopterTwistScreen", "LanlanCometInputScreen", "LanlanCometTwistScreen", "TwinsInputScreen", "TwinsTwistScreen", "SunCubeInputScreen", "SunCubeTwistScreen", "HexagramInputScreen", "HexagramTwistScreen", "FlowerCopterInputScreen", "FlowerCopterTwistScreen", "ButterflowerInputScreen", "ButterflowerTwistScreen", "DemoScreen", "DemoMenuScreen", "FormulaLibraryScreen", "PracticeScreen",                      "TwistScreen", "SettingsScreen", "PiecePaletteScreen", "CuboidSixViewScreen", "BandagedSixViewScreen", "Square1Screen", "ShapeCubeScreen", "MirrorTowerScreen",
                      "MirrorWindmillScreen", "MirrorAxisScreen", "MirrorFisherScreen", "MirrorUnequalWindmillScreen", "MirrorUnequalFisherScreen", "MirrorOffsetWindmillScreen", "MirrorOffsetFisherScreen", "MirrorPyraminxScreen", "MirrorSkewbScreen", "FisherSkewbScreen", "ContainerScreen", "MirrorMinxScreen", "BlankerScreen", "GhostPyramidScreen", "GhostScreen", "GhostTwistScreen", "SquareFamilyScreen"):
-            scr = _screen(name)
-            scr.name = name
-            sm.add_widget(scr)
+            sm.pending.add(name)
+        sm.get_screen("HomeScreen")
         return sm
 
     def on_start(self):
@@ -147,7 +170,7 @@ class CubeApp(App):
         if sm is not None:
             for name in ("InputScreen", "MastermorphixScreen", "MirrorScreen", "PolyhedralScreen", "ArticulatedEntryScreen", "MixupInputScreen", "PentacleScreen", "CuboidSixViewScreen", "BandagedSixViewScreen",
                          "EdgeJumblingInputScreen", "EdgeJumblingTwistScreen", "CopterInputScreen", "CopterTwistScreen", "LanlanCometInputScreen", "LanlanCometTwistScreen", "TwinsInputScreen", "TwinsTwistScreen", "SunCubeInputScreen", "SunCubeTwistScreen", "HexagramInputScreen", "HexagramTwistScreen", "FlowerCopterInputScreen", "FlowerCopterTwistScreen", "ButterflowerInputScreen", "ButterflowerTwistScreen", "CloverPyraminxInputScreen", "CloverPyraminxTwistScreen", "MorphixTwistScreen", "GhostTwistScreen", "PolyhedralTwistScreen", "Square1Screen", "SquareFamilyScreen", "ShapeCubeScreen", "MirrorTowerScreen", "MirrorPyraminxScreen", "MirrorSkewbScreen", "FisherSkewbScreen", "ContainerScreen", "MirrorMinxScreen", "BlankerScreen", "GhostPyramidScreen"):
-                if sm.has_screen(name):
+                if _loaded(sm, name):
                     self._screen_lifecycle(sm.get_screen(name), "reset_interaction")
 
     @staticmethod
@@ -162,12 +185,12 @@ class CubeApp(App):
             Logger.exception("Lifecycle: %s.%s failed", screen.name, method)
 
     def on_pause(self):
-        if self.root is not None and self.root.has_screen('DemoScreen'):
+        if self.root is not None and _loaded(self.root, 'DemoScreen'):
             self._screen_lifecycle(self.root.get_screen('DemoScreen'),'pause_media')
         store = getattr(self, '_session_store', None)
         if store is not None: store.save(synchronous=True)
         self._reset_input_interaction()
-        if self.root is not None and self.root.has_screen("CameraScreen"):
+        if self.root is not None and _loaded(self.root, "CameraScreen"):
             self._screen_lifecycle(self.root.get_screen("CameraScreen"), "pause_camera")
         import gc
         gc.collect()
@@ -178,7 +201,7 @@ class CubeApp(App):
         if (self.root is not None and self.root.has_screen('DemoScreen') and self.root.current=='DemoScreen'):
             self._screen_lifecycle(self.root.get_screen('DemoScreen'),'resume_media')
         self._reset_input_interaction()
-        if self.root is not None and self.root.has_screen("CameraScreen"):
+        if self.root is not None and _loaded(self.root, "CameraScreen"):
             self._screen_lifecycle(self.root.get_screen("CameraScreen"), "resume_camera")
         # A static photo may produce no new frames after SDL resumes. Reattach
         # the retained screen canvas to refresh SDL's surface instructions;
@@ -202,7 +225,7 @@ class CubeApp(App):
         Clock.schedule_once(lambda _dt: Clock.schedule_once(redraw, 0), .3)
 
     def on_stop(self):
-        if self.root is not None and self.root.has_screen('DemoScreen'):
+        if self.root is not None and _loaded(self.root, 'DemoScreen'):
             self._screen_lifecycle(self.root.get_screen('DemoScreen'),'pause_media')
         event = getattr(self, '_autosave_event', None)
         if event is not None: event.cancel()

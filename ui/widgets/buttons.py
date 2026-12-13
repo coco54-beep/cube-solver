@@ -112,7 +112,7 @@ class UIButton(Button):
 
         # 描边
         border = (theme.accent if self.active else
-                  theme.accent_dim if isinstance(self, PrimaryButton) else theme.border
+                  fill if isinstance(self, (PrimaryButton, DangerButton)) else theme.border
                   ) if theme is not None else (0.5, 0.5, 0.5, 1)
         ctx.add(Color(*border))
         ctx.add(RoundedRectangle(pos=self.pos, size=self.size, radius=[10] * 4))

@@ -50,7 +50,7 @@ def scale_factor():
     return _scale()
 
 
-def menu_grid_metrics(width, height, items=None, top_px=44, bottom_px=28):
+def menu_grid_metrics(width, height, items=None, top_px=44, bottom_px=28, inline_header=False):
     """Pack home and puzzle-directory cards as tightly as the window allows.
 
     Column count follows the available width; card height follows the height
@@ -63,9 +63,11 @@ def menu_grid_metrics(width, height, items=None, top_px=44, bottom_px=28):
     gap = h(10)
     top_height, bottom_height = h(top_px), h(bottom_px)
     head_height = min(h(88 if wide else 124), height * .20)
+    if inline_header:
+        head_height = 0
     reserved = (padding[1] + padding[3] + 3 * spacing
                 + top_height + bottom_height + head_height)
-    available = max(1, height - reserved)
+    available = max(1, height - reserved + (spacing if inline_header else 0))
     target_width = h(118 if wide else 140)
     max_columns = 8 if wide else 6
     columns = int(round(width / max(1, target_width)))

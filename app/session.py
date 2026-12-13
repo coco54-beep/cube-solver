@@ -436,7 +436,7 @@ class SessionStore:
         fields = {key: getattr(app, key) for key in APP_FIELDS if hasattr(app, key)}
         screens = {}
         for name in ENTRY_NAMES:
-            if not sm.has_screen(name):
+            if name in getattr(sm, 'pending', ()) or not sm.has_screen(name):
                 continue
             screen = sm.get_screen(name)
             cube = getattr(screen, '_cube', None)

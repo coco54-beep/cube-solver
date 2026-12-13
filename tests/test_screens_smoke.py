@@ -61,6 +61,21 @@ def test_screens_construct_and_retranslate(monkeypatch):
         scr.refresh_theme()
 
 
+def test_deferred_screens_are_not_created_by_reset(monkeypatch):
+    from app import application
+    from kivy.uix.screenmanager import Screen
+    monkeypatch.setattr(application, '_screen', lambda name: Screen(name=name))
+    sm = application._ScreenManager()
+    sm.pending.update(('HomeScreen', 'InputScreen'))
+    sm.get_screen('HomeScreen')
+    assert sm.has_screen('InputScreen')
+    assert not application._loaded(sm, 'InputScreen')
+    sm.current = 'InputScreen'
+    assert application._loaded(sm, 'InputScreen')
+    assert sm.current_screen is sm.get_screen('InputScreen')
+    assert len(sm.screens) == 2
+
+
 def test_settings_apply_theme_and_language(monkeypatch):
     app, _home, settings = _build(monkeypatch)
     settings.pick_theme("dark")

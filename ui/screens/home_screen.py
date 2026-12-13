@@ -7,7 +7,7 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from app.i18n import tr
 from ui.widgets import metrics as m
-from ui.widgets.buttons import UIButton, GearButton
+from ui.widgets.buttons import UIButton, GearButton, PrimaryButton
 from ui.widgets.dialogs import theme_popup
 from ui.screens.irregular_directory_screen import (
     PUZZLES, IrregularDirectoryScreen, _app, picker_label,picker_orders)
@@ -28,12 +28,28 @@ class HomeScreen(IrregularDirectoryScreen):
                                       for key in ('cube',) + PUZZLES))
     title_key = 'app.name'
     hint_key = 'directory.home_hint'
-    menu_top_px = 44
+    menu_top_px = 64
     menu_bottom_px = 44
+    inline_header = True
 
     def _build_topbar(self, top):
         top.height = m.h(44)
-        top.add_widget(BoxLayout())
+        from kivy.graphics import Color, Quad
+        from kivy.uix.widget import Widget
+        logo = Widget(size_hint_x=None, width=m.h(38))
+        def paint(*_):
+            logo.canvas.clear()
+            x, y = logo.center
+            scale = min(logo.width, logo.height) / 40
+            with logo.canvas:
+                for tint, points in (
+                    ((.12,.79,.71,1), ((0,19),(17,10),(0,1),(-17,10))),
+                    ((.04,.52,.55,1), ((-17,8),(-1,-1),(-1,-19),(-17,-10))),
+                    ((.20,.42,.91,1), ((17,8),(1,-1),(1,-19),(17,-10)))):
+                    Color(*tint)
+                    Quad(points=[v for a,b in points for v in (x+a*scale,y+b*scale)])
+        logo.bind(pos=paint, size=paint)
+        top.add_widget(logo)
         self.settings_top_btn = GearButton(size_hint=(None, 1), width=m.h(44))
         self.settings_top_btn.bind(on_release=lambda *_: self.open_settings())
         top.add_widget(self.settings_top_btn)
@@ -43,7 +59,7 @@ class HomeScreen(IrregularDirectoryScreen):
         self.formula_btn = UIButton(icon_name='sigma', size_hint=(None, None),
                                    width=m.h(44), height=m.h(44))
         self.formula_btn.bind(on_release=lambda *_: self.open_formula_help())
-        self.camera_btn = UIButton(icon_name='camera', size_hint=(None, None),
+        self.camera_btn = PrimaryButton(icon_name='camera', size_hint=(None, None),
                                   width=m.h(44), height=m.h(44))
         self.camera_btn.bind(on_release=lambda *_: self.open_camera())
         self.search_btn = UIButton(icon_name='search', size_hint=(None, None),
@@ -71,8 +87,10 @@ class HomeScreen(IrregularDirectoryScreen):
 
     def _relayout(self, *_args):
         super()._relayout(*_args)
-        self._topbar.height = m.h(44)
-        self.settings_top_btn.width = self.settings_top_btn.height = self._topbar.height
+        self._topbar.height = m.h(self.menu_top_px)
+        self.settings_top_btn.size_hint_y = None
+        self.settings_top_btn.pos_hint = {'center_y': .5}
+        self.settings_top_btn.size = (m.h(44), m.h(44))
         for button in self._toolbar_buttons:
             button.width = button.height = self._bottom.height
         self._bottom.height = self.formula_btn.height

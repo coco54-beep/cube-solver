@@ -403,8 +403,8 @@ class Geometry:
         result = cache.get(key)
         if result is None:
             perm = self.permutations[move.axis][move.layer]
-            result = tuple(range(len(perm)))
-            for _ in range(amount//step):
+            result = tuple(perm) if amount else tuple(range(len(perm)))
+            for _ in range(1, amount//step):
                 result = tuple(map(perm.__getitem__, result))
             cache[key] = result
         return result
@@ -417,11 +417,16 @@ class Geometry:
         cache = self._inv_cache
         result = cache.get(key)
         if result is None:
-            perm = self.permutation(move)
-            inv = [0] * len(perm)
-            for source, destination in enumerate(perm):
-                inv[destination] = source
-            result = tuple(inv)
+            # A reverse turn is also a forward generator power. Share its
+            # tuple instead of retaining two full sticker maps per turn.
+            reverse = (move.axis, move.layer, (-amount) % order)
+            result = self._perm_cache.get(reverse)
+            if result is None:
+                perm = self.permutation(move)
+                inv = [0] * len(perm)
+                for source, destination in enumerate(perm):
+                    inv[destination] = source
+                result = self._perm_cache.setdefault(reverse, tuple(inv))
             cache[key] = result
         return result
 

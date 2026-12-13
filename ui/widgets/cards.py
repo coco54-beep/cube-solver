@@ -41,8 +41,7 @@ class HomeCard(BoxLayout):
         self._is_image = image is not None
         if self._is_image:
             from kivy.uix.image import Image
-            self._big = Image(source=image, size_hint_y=0.62,
-                              allow_stretch=True, keep_ratio=True)
+            self._big = Image(source=image, size_hint_y=0.62, fit_mode='contain')
         else:
             self._big = Label(text=big, font_size="46sp", bold=True, halign="center",
                               valign="middle", color=theme.text, size_hint_y=0.62)
@@ -71,21 +70,23 @@ class HomeCard(BoxLayout):
         height = self.height / max(1e-6, _scale_factor())
         if not self._is_image:
             self._big.font_size = m.font(max(22, min(46, height * 0.32)))
-        self._title.font_size = m.font(max(11, min(18, height * 0.13)))
+        # Fit seven full-width characters on a single line where possible.
+        width = self.width / max(1e-6, _scale_factor())
+        self._title.font_size = m.font(max(11, min(17, height * .145, (width - 14) / 7)))
         self.padding = m.h(max(4, min(10, height * 0.055)))
 
     def _draw(self):
         theme = _theme()
         g = self._bg
         g.clear()
-        for inst in fx.soft_shadow(self.pos, self.size, 18, theme.card_shadow,
-                                   layers=2, spread=2.0, blur=3.0):
+        for inst in fx.soft_shadow(self.pos, self.size, 14, theme.card_shadow,
+                                   layers=2, spread=0.8, blur=2.0):
             g.add(inst)
-        base = theme.surface_hi if self._pressed else theme.surface
+        base = theme.button_pressed if self._pressed else theme.surface
         g.add(Color(*base))
         g.add(RoundedRectangle(pos=self.pos, size=self.size, radius=[14] * 4))
-        g.add(Color(*theme.card_border))
-        g.add(Line(width=0.9, rounded_rectangle=(
+        g.add(Color(*(theme.accent if self._pressed else theme.card_border)))
+        g.add(Line(width=0.55, rounded_rectangle=(
             self.x + 0.7, self.y + 0.7, self.width - 1.4, self.height - 1.4, 14)))
 
     def refresh_theme(self, *_args):

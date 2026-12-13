@@ -81,6 +81,24 @@ def test_solution_cache_replays_and_does_not_alias_a_returned_result():
     cache.clear()
 
 
+def test_polyhedral_cache_uses_entered_colours_and_discards_broken_moves():
+    from cube.polyhedral import PolyhedralPuzzle, Move
+    from services import solution_cache as cache
+    from solver.result import SolveResult
+    cube = PolyhedralPuzzle('football', 5)
+    move = cube.moves()[0]
+    cube.apply_move(move)
+    undo = move.inverse(cube.geometry.spec.turn_order)
+    cache.clear()
+    cache.remember(cube, SolveResult(True, [undo], '', 1, 1), lambda: False)
+    entered = cube.entered()
+    assert cache.lookup(entered, lambda: False).moves == [undo]
+    assert cache.lookup(PolyhedralPuzzle('football', 5), lambda: False) is None
+    cache._entries[cache.key(entered)][1].moves[:] = [Move(999)]
+    assert cache.lookup(entered, lambda: False) is None
+    assert cache.key(entered) not in cache._entries
+
+
 def test_bad_word_is_not_cached():
     from services import solution_cache as cache
     from cube.articulated import ArticulatedCube

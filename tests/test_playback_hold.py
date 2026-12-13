@@ -44,6 +44,33 @@ class _FakeCube:
         pass
 
 
+def test_long_seek_reuses_isolated_snapshots(monkeypatch):
+    calls = []
+    class Counter:
+        count = 0
+        def clone(self):
+            copy = Counter()
+            copy.count = self.count
+            return copy
+        def apply_moves(self, moves):
+            calls.extend(moves)
+            self.count += len(moves)
+    monkeypatch.setattr(ps, '_app', lambda: types.SimpleNamespace(cube=Counter()))
+    screen = PlaybackScreen()
+    screen.view = _FakeView()
+    screen._update_buttons = lambda: None
+    screen._moves = ['R'] * 501
+    screen._replay_to(500)
+    assert screen._work.count == 501 and len(screen._seek_states) <= 4
+    screen._work.count = 0
+    screen._replay_to(500)
+    assert screen._work.count == 501 and len(calls) == 501
+    screen._replay_to(400)
+    assert screen._work.count == 401 and len(calls) == 524
+    screen.on_leave()
+    assert not screen._seek_states
+
+
 def test_hold_delays_next_step():
     sc = PlaybackScreen()
     sc.build_ui()

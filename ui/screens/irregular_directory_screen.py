@@ -354,6 +354,7 @@ class IrregularDirectoryScreen(Screen):
     parent_screen = 'HomeScreen'
     menu_top_px = 44
     menu_bottom_px = 28
+    inline_header = False
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -394,7 +395,13 @@ class IrregularDirectoryScreen(Screen):
                           halign="center", valign="middle")
         self.hint.bind(size=lambda label, *_: setattr(label, "text_size", label.size))
         head.add_widget(self.hint)
-        root.add_widget(head)
+        if self.inline_header:
+            head.remove_widget(self._accent_bar)
+            head.remove_widget(self._head_space)
+            self.title.halign = self.hint.halign = 'left'
+            self._topbar.add_widget(head, index=1)
+        else:
+            root.add_widget(head)
 
         self.grid = GridLayout(cols=2, spacing=(m.h(12), m.h(12)), size_hint=(1, None))
         for key in self.puzzle_keys:
@@ -453,7 +460,7 @@ class IrregularDirectoryScreen(Screen):
         self._last_window_size = size
         layout = m.menu_grid_metrics(*size, items=len(self.puzzle_keys),
                                      top_px=self.menu_top_px,
-                                     bottom_px=self.menu_bottom_px)
+                                     bottom_px=self.menu_bottom_px, inline_header=self.inline_header)
         self._root_layout.padding = layout['padding']
         self._root_layout.spacing = layout['spacing']
         self._topbar.height = layout['top_height']
@@ -470,6 +477,12 @@ class IrregularDirectoryScreen(Screen):
         self.hint.height = self._head.height * .24
         self.title.font_size = m.font(25)
         self.hint.font_size = m.font(12)
+        if self.inline_header:
+            self._head.height = self._topbar.height
+            self._head.spacing = 0
+            self.title.height = self._head.height * .57
+            self.hint.height = self._head.height * .43
+            self.title.font_size = m.font(20)
         self.grid.cols = layout['columns']
         self.grid.spacing = (layout['gap'], layout['gap'])
         self.grid.height = layout['grid_height']

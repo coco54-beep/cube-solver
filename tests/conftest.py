@@ -6,6 +6,10 @@ import os
 # Parallel UI audits already retain their own captured logs. Avoid Kivy's
 # process-unsafe purge of the user's shared log directory during tests.
 os.environ.setdefault('KIVY_NO_FILELOG','1')
+# Windows test windows can report zero density before SDL initialises.
+# Keep explicit density overrides for scaled layout tests.
+if os.name == 'nt':
+    os.environ.setdefault('KIVY_METRICS_DENSITY', '1')
 
 import pytest
 

@@ -1,5 +1,6 @@
 """Shared camera-follow slider for solution playback, turns and settings."""
 from kivy.app import App
+from kivy.metrics import dp
 from kivy.uix.label import Label
 from kivy.uix.slider import Slider
 
@@ -16,6 +17,7 @@ class CameraFollowControl(ResponsiveBoxLayout):
                            halign='center', valign='middle')
         self.label.bind(size=lambda w, *_: setattr(w, 'text_size', w.size))
         self.slider = Slider(min=0, max=MAX_RATE, step=MIN_RATE,
+                             value_track_width=max(1, dp(3)),
                              value=FOLLOW_SETTINGS.rate, size_hint_x=.76)
         self.lock_button=None
         if show_lock:

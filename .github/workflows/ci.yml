@@ -6,8 +6,16 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -39,5 +47,11 @@ jobs:
       - name: Byte-compile all packages
         run: python -m compileall -q app cube renderer services solver ui vision main.py
 
-      - name: Run test suite
-        run: xvfb-run -a python -m pytest -q
+      - name: Run test shard
+        env:
+          SHARD: ${{ matrix.shard }}
+          TOTAL: ${{ strategy.job-total }}
+        run: |
+          mapfile -t files < <(find tests -type f \( -name 'test_*.py' -o -name '*_test.py' \) | LC_ALL=C sort | awk -v s="$SHARD" -v n="$TOTAL" '(NR-1)%n == s')
+          test "${#files[@]}" -gt 0
+          xvfb-run -a python -m pytest -q "${files[@]}"

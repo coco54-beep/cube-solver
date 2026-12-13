@@ -43,8 +43,8 @@ class _ProgressTrack(Widget):
             self._apply_theme()
 
     def _apply_theme(self, *args):
-        self._track_color.rgba = self._theme.surface_hi
-        self._fill_color.rgba = self._theme.accent
+        self._track_color.rgba = self._theme.card_border
+        self._fill_color.rgba = self._theme.primary
         self._redraw()
 
     def _on_parent(self, instance, parent):
@@ -67,6 +67,7 @@ class PlaybackScreen(Screen):
         super().__init__(**kwargs)
         self._work = None       # 当前已回放到的立方体副本
         self._moves = []        # 动作列表（含宽层记号）
+        self._seek_states = {}
         self._idx = -1          # 已执行的步数
         self._playing = False
         self._speed = 1.0
@@ -175,6 +176,7 @@ class PlaybackScreen(Screen):
         if self._puzzle_kind == "mastermorphix":
             reset_camera_view(self.view)
         self._moves = list(result.moves) if result else []
+        self._seek_states.clear()
         self._idx = -1
         self._queue = []
         self._busy = False
@@ -336,20 +338,17 @@ class PlaybackScreen(Screen):
     def _replay_to(self, idx):
         # 重建到第 idx 步
         self._stop_all()
-        if not self._moves:
-            self._work = _app().cube.clone()
-            self.view.set_cube(self._work)
-            self._idx = -1
-            self._update_buttons()
-            return
-        self._work = _app().cube.clone()
-        self.view.set_cube(self._work)
-        self._idx = -1
         target = min(max(idx, -1), len(self._moves) - 1)
-        while self._idx < target:
-            self._idx += 1
-            mv = self._moves[self._idx]
-            self._work.apply_moves([mv])
+        # Keep at most four independent snapshots, even on very long solves.
+        stride = max(64, (len(self._moves) + 3) // 4)
+        start = max((k for k in self._seek_states if k <= target), default=-1)
+        work = (self._seek_states[start] if start >= 0 else _app().cube).clone()
+        for i in range(start + 1, target + 1):
+            work.apply_moves([self._moves[i]])
+            if (i + 1) % stride == 0 or (i == len(self._moves) - 1 and len(self._moves) >= 64):
+                self._seek_states[i] = work.clone()
+        self._work = work
+        self._idx = target
         self.view.set_cube(self._work)
         self._update_buttons()
 
@@ -389,6 +388,7 @@ class PlaybackScreen(Screen):
 
     def on_leave(self,*args):
         self._stop_all()
+        self._seek_states.clear()
 
     def go_home(self):
         self._stop_all()
